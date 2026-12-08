@@ -1,0 +1,1249 @@
+// API do painel Venda Ativa (dashboard).
+// Todas as rotas exigem login, exceto /auth/login, /auth/logout e /health.
+// O webhook da Wiapy é uma função separada (api/webhooks/wiapy.ts) e é público.
+import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { getDb, seedIfEmpty, type DB } from './db/client.js';
+import * as schema from './db/schema.js';
+import { enrichOrder, summarize, clampFunnel, campaignMetrics as calcCampaignMetrics } from './lib/metrics.js';
+import {
+  isAuthenticated,
+  dashboardPassword,
+  sessionCookieHeader,
+  clearSessionCookieHeader
+} from './lib/auth.js';
+import { sendPurchaseToMeta, pixelSnippet } from './lib/capi.js';
+import { sendJson, sendError, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
+import crypto from 'node:crypto';
+
+type Handler = (db: DB, req: ReqLike, res: ResLike, params: Record<string, string>) => Promise<void>;
+
+const PUBLIC_PATHS = new Set(['/auth/login', '/auth/logout', '/health']);
+
+function parseDate(s: string | null, fallback: Date): Date {
+  if (!s) return fallback;
+  const d = new Date(s.length === 10 ? s + 'T00:00:00-03:00' : s);
+  return Number.isNaN(d.getTime()) ? fallback : d;
+}
+
+function endOfDay(d: Date): Date {
+  const x = new Date(d);
+  x.setHours(23, 59, 59, 999);
+  return x;
+}
+
+async function taxMaps(db: DB) {
+  const fees = await db.select().from(schema.paymentFees);
+  const costs = await db.select().from(schema.productCosts);
+  const [tax] = await db.select().from(schema.taxSettings).limit(1);
+  return {
+    feeMap: new Map(fees.map((f) => [f.paymentType, f.pct])),
+    costMap: new Map(costs.map((c) => [c.product, c.costCents])),
+    tax: {
+      salesTaxPct: tax?.salesTaxPct ?? 6,
+      adSpendTaxPct: tax?.adSpendTaxPct ?? 0,
+      extraTaxPct: tax?.extraTaxPct ?? 0
+    }
+  };
+}
+
+// Gasto do período: soma as linhas de nível "campaign"; se não houver nenhuma,
+// usa o nível "account" (evita dupla contagem).
+async function periodSpend(db: DB, from: Date, to: Date): Promise<number> {
+  const rows = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(and(gte(schema.campaignMetrics.date, from), lte(schema.campaignMetrics.date, to)));
+  const campaignRows = rows.filter((r) => r.level === 'campaign');
+  const use = campaignRows.length > 0 ? campaignRows : rows.filter((r) => r.level === 'account');
+  return use.reduce((s, r) => s + r.spendCents, 0);
+}
+
+function publicOrder(o: typeof schema.orders.$inferSelect) {
+  const { rawPayload, ...rest } = o as Record<string, unknown>;
+  void rawPayload;
+  return rest;
+}
+
+function publicPixel(p: typeof schema.pixels.$inferSelect) {
+  const { accessToken, ...rest } = p;
+  return { ...rest, accessTokenSet: accessToken.length > 0 };
+}
+
+function publicWebhook(w: typeof schema.webhooks.$inferSelect, origin: string) {
+  const { token, ...rest } = w;
+  return {
+    ...rest,
+    tokenSet: token.length > 0,
+    receiveUrl: `${origin}/api/webhooks/${w.platform}`
+  };
+}
+
+function getOrigin(req: ReqLike): string {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const h = Array.isArray(host) ? host[0] : host;
+  if (!h) return '';
+  const proto = req.headers['x-forwarded-proto'];
+  const p = Array.isArray(proto) ? proto[0] : proto || 'https';
+  return `${p}://${h}`;
+}
+
+// ------------------------------------------------------------------ handlers
+const routes: Array<{ method: string; pattern: RegExp; handler: Handler }> = [];
+
+function route(method: string, pattern: string, handler: Handler) {
+  const regex = new RegExp('^' + pattern.replace(/:[a-zA-Z]+/g, '([^/]+)') + '$');
+  routes.push({ method, pattern: regex, handler });
+  return handler;
+}
+
+function matchPattern(pattern: RegExp, path: string): Record<string, string> | null {
+  const m = path.match(pattern);
+  if (!m) return null;
+  return { id: m[1] };
+}
+
+// --------------------------------------------------------------------- auth
+route('POST', '/auth/login', async (_db, req, res) => {
+  const body = (req.body ?? {}) as { password?: string };
+  const configured = dashboardPassword();
+  if (!configured) {
+    return sendError(res, 500, 'DASHBOARD_PASSWORD não configurada no servidor.');
+  }
+  const given = String(body.password ?? '');
+  const ok =
+    given.length === configured.length &&
+    crypto.timingSafeEqual(Buffer.from(given), Buffer.from(configured));
+  if (!ok) return sendError(res, 401, 'Senha incorreta.');
+  res.setHeader('Set-Cookie', sessionCookieHeader());
+  return sendJson(res, 200, { ok: true });
+});
+
+route('POST', '/auth/logout', async (_db, _req, res) => {
+  res.setHeader('Set-Cookie', clearSessionCookieHeader());
+  return sendJson(res, 200, { ok: true });
+});
+
+route('GET', '/auth/me', async (_db, _req, res) => {
+  return sendJson(res, 200, { ok: true, authenticated: true });
+});
+
+route('GET', '/health', async (_db, _req, res) => {
+  return sendJson(res, 200, { ok: true, service: 'venda-ativa', time: new Date().toISOString() });
+});
+
+// ------------------------------------------------------------------ resumo
+route('GET', '/summary', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const { feeMap, costMap, tax } = await taxMaps(db);
+  const orderRows = await db
+    .select()
+    .from(schema.orders)
+    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const enriched = orderRows.map((o) =>
+    enrichOrder(
+      {
+        status: o.status,
+        amountCents: o.amountCents,
+        gatewayFeeCents: o.gatewayFeeCents,
+        partnerFeeCents: o.partnerFeeCents,
+        paymentType: o.paymentType,
+        product: o.product
+      },
+      feeMap,
+      costMap,
+      tax
+    )
+  );
+  const spendCents = await periodSpend(db, from, to);
+  const expenseRows = await db
+    .select()
+    .from(schema.expenses)
+    .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)));
+  const expensesCents = expenseRows.reduce((s, e) => s + e.amountCents, 0);
+  const summary = summarize({ orders: enriched, spendCents, expensesCents });
+
+  // Funil (contagem de eventos no período, nunca invertido)
+  const eventRows = await db
+    .select({ name: schema.pixelEvents.eventName, n: sql<number>`count(*)` })
+    .from(schema.pixelEvents)
+    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+    .groupBy(schema.pixelEvents.eventName);
+  const count = (n: string) => Number(eventRows.find((r) => r.name === n)?.n ?? 0);
+  const funnel = clampFunnel({
+    pageView: count('PageView'),
+    viewContent: count('ViewContent'),
+    addToCart: count('AddToCart'),
+    initiateCheckout: count('InitiateCheckout'),
+    purchase: count('Purchase')
+  });
+
+  // Vendas por produto / fonte / pagamento (só aprovadas)
+  const approved = orderRows.filter((o) => o.status === 'aprovada');
+  const byKey = (key: (o: (typeof orderRows)[number]) => string) => {
+    const map = new Map<string, { sales: number; grossCents: number }>();
+    for (const o of approved) {
+      const k = key(o) || '(sem informação)';
+      const cur = map.get(k) ?? { sales: 0, grossCents: 0 };
+      cur.sales += 1;
+      cur.grossCents += o.amountCents - o.gatewayFeeCents - o.partnerFeeCents;
+      map.set(k, cur);
+    }
+    return [...map.entries()]
+      .map(([name, v]) => ({ name, ...v }))
+      .sort((a, b) => b.grossCents - a.grossCents);
+  };
+  const noUtm = approved.filter(
+    (o) => !o.utmSource && !o.utmMedium && !o.utmCampaign && !o.utmContent && !o.utmTerm
+  ).length;
+
+  // Metas do período
+  const goalRows = await db
+    .select()
+    .from(schema.goals)
+    .where(and(gte(schema.goals.date, from), lte(schema.goals.date, to)))
+    .orderBy(asc(schema.goals.date));
+
+  return sendJson(res, 200, {
+    ok: true,
+    summary,
+    funnel,
+    byProduct: byKey((o) => o.product),
+    bySource: byKey((o) => o.utmSource || o.src),
+    byPayment: byKey((o) => o.paymentType),
+    noUtmSales: noUtm,
+    goals: goalRows
+  });
+});
+
+// ----------------------------------------------------------------- pedidos
+route('GET', '/orders', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const status = q.get('status') || '';
+  const product = q.get('product') || '';
+  const search = (q.get('q') || '').toLowerCase();
+  const rows = await db
+    .select()
+    .from(schema.orders)
+    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)))
+    .orderBy(desc(schema.orders.date))
+    .limit(500);
+  const { feeMap, costMap, tax } = await taxMaps(db);
+  const filtered = rows.filter((o) => {
+    if (status && o.status !== status) return false;
+    if (product && o.product !== product) return false;
+    if (
+      search &&
+      !`${o.email} ${o.customerName} ${o.utmCampaign} ${o.utmSource}`.toLowerCase().includes(search)
+    )
+      return false;
+    return true;
+  });
+  const enriched = filtered.map((o) => ({
+    ...publicOrder(o),
+    ...enrichOrder(
+      {
+        status: o.status,
+        amountCents: o.amountCents,
+        gatewayFeeCents: o.gatewayFeeCents,
+        partnerFeeCents: o.partnerFeeCents,
+        paymentType: o.paymentType,
+        product: o.product
+      },
+      feeMap,
+      costMap,
+      tax
+    )
+  }));
+  return sendJson(res, 200, { ok: true, orders: enriched });
+});
+
+route('POST', '/orders', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const amount = Number(b.amountCents ?? Math.round(Number(b.amount ?? 0) * 100));
+  if (!b.product || !amount || amount <= 0) {
+    return sendError(res, 400, 'Informe produto e valor válido.');
+  }
+  const date = parseDate(typeof b.date === 'string' ? b.date : null, new Date());
+  const [row] = await db
+    .insert(schema.orders)
+    .values({
+      externalId: null,
+      status: String(b.status ?? 'aprovada'),
+      product: String(b.product),
+      paymentType: String(b.paymentType ?? 'pix'),
+      amountCents: amount,
+      gatewayFeeCents: Number(b.gatewayFeeCents ?? 0),
+      partnerFeeCents: Number(b.partnerFeeCents ?? 0),
+      email: String(b.email ?? ''),
+      customerName: String(b.customerName ?? ''),
+      date,
+      utmSource: String(b.utmSource ?? ''),
+      utmMedium: String(b.utmMedium ?? ''),
+      utmCampaign: String(b.utmCampaign ?? ''),
+      utmContent: String(b.utmContent ?? ''),
+      utmTerm: String(b.utmTerm ?? ''),
+      src: String(b.src ?? ''),
+      sck: String(b.sck ?? '')
+    })
+    .returning();
+  // Envia o Purchase à Meta quando a venda é aprovada
+  if (row.status === 'aprovada') await maybeSendPurchase(db, row);
+  return sendJson(res, 200, { ok: true, order: publicOrder(row) });
+});
+
+route('DELETE', '/orders/:id', async (db, _req, res, params) => {
+  await db.delete(schema.orders).where(eq(schema.orders.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+route('POST', '/orders/import', async (db, req, res) => {
+  const b = (req.body ?? {}) as { csv?: string };
+  const csv = String(b.csv ?? '');
+  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return sendError(res, 400, 'CSV vazio — cole a planilha com cabeçalho.');
+  const header = lines[0].split(';').map((h) => h.trim().toLowerCase());
+  const idx = (name: string) => header.indexOf(name);
+  let imported = 0;
+  let skipped = 0;
+  for (const line of lines.slice(1)) {
+    const cols = line.split(';').map((c) => c.trim());
+    const get = (name: string) => cols[idx(name)] ?? '';
+    const product = get('produto');
+    const valor = Number(get('valor').replace(',', '.'));
+    if (!product || !valor || valor <= 0) {
+      skipped++;
+      continue;
+    }
+    const date = parseDate(get('data') || null, new Date());
+    const email = get('email');
+    const amountCents = Math.round(valor * 100);
+    // Deduplicação: mesma data + e-mail + produto + valor não entra duas vezes
+    const existing = await db
+      .select({ id: schema.orders.id })
+      .from(schema.orders)
+      .where(
+        and(
+          eq(schema.orders.email, email),
+          eq(schema.orders.product, product),
+          eq(schema.orders.amountCents, amountCents),
+          gte(schema.orders.date, new Date(date.toDateString())),
+          lte(schema.orders.date, endOfDay(date))
+        )
+      )
+      .limit(1);
+    if (existing.length > 0) {
+      skipped++;
+      continue;
+    }
+    const statusMap: Record<string, string> = {
+      aprovada: 'aprovada',
+      aprovado: 'aprovada',
+      pendente: 'pendente',
+      reembolsada: 'reembolsada',
+      reembolsado: 'reembolsada',
+      chargeback: 'chargeback'
+    };
+    const paymentMap: Record<string, string> = {
+      pix: 'pix',
+      cartao: 'cartao',
+      cartão: 'cartao',
+      boleto: 'boleto'
+    };
+    await db.insert(schema.orders).values({
+      externalId: null,
+      status: statusMap[get('status').toLowerCase()] ?? 'aprovada',
+      product,
+      paymentType: paymentMap[get('pagamento').toLowerCase()] ?? 'pix',
+      amountCents,
+      gatewayFeeCents: 0,
+      partnerFeeCents: 0,
+      email,
+      date,
+      utmSource: get('utm_source'),
+      utmMedium: get('utm_medium'),
+      utmCampaign: get('utm_campaign'),
+      utmContent: get('utm_content'),
+      utmTerm: get('utm_term'),
+      src: get('src'),
+      sck: get('sck')
+    });
+    imported++;
+  }
+  return sendJson(res, 200, { ok: true, imported, skipped });
+});
+
+// ------------------------------------------------- envio do Purchase à Meta
+export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inferSelect): Promise<void> {
+  try {
+    const pixels = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
+    const pixel = pixels[0];
+    if (!pixel) return;
+    if (pixel.purchaseTrigger === 'aprovadas' && order.status !== 'aprovada') return;
+    const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+    const result = await sendPurchaseToMeta({
+      pixelId: pixel.pixelId,
+      accessToken: token,
+      eventId: order.externalId || `order-${order.id}`,
+      valueBrl: order.amountCents / 100,
+      email: order.email || undefined,
+      phone: order.customerPhone || undefined,
+      fbc: order.fbc || undefined,
+      fbp: order.fbp || undefined,
+      ip: order.ip || undefined,
+      userAgent: order.userAgent || undefined
+    });
+    await db.insert(schema.pixelEvents).values({
+      eventName: 'Purchase',
+      occurredAt: new Date(),
+      status: result.sent ? 'ok' : 'erro',
+      detail: result.sent ? 'Conversions API' : result.reason
+    });
+  } catch (e) {
+    console.error('[venda-ativa] CAPI falhou:', (e as Error).message);
+  }
+}
+// ------------------------------------------------------------- plataformas
+route('GET', '/platform', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const platform = q.get('platform') || 'meta';
+  const level = q.get('level') || 'campaign';
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const { feeMap, costMap, tax } = await taxMaps(db);
+  const rows = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(
+      and(
+        eq(schema.campaignMetrics.platform, platform),
+        eq(schema.campaignMetrics.level, level),
+        gte(schema.campaignMetrics.date, from),
+        lte(schema.campaignMetrics.date, to)
+      )
+    )
+    .orderBy(desc(schema.campaignMetrics.date));
+  const orders = await db
+    .select()
+    .from(schema.orders)
+    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const keyOf = (r: (typeof rows)[number]) =>
+    [r.accountName, r.campaignName, r.adsetName, r.adName].filter(Boolean).join(' / ');
+  const groups = new Map<string, { row: (typeof rows)[number]; spendCents: number; impressions: number; clicks: number; initiateCheckout: number }>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    const g = groups.get(k) ?? {
+      row: r,
+      spendCents: 0,
+      impressions: 0,
+      clicks: 0,
+      initiateCheckout: 0
+    };
+    g.spendCents += r.spendCents;
+    g.impressions += r.impressions;
+    g.clicks += r.clicks;
+    g.initiateCheckout += r.initiateCheckout;
+    groups.set(k, g);
+  }
+  const out = [...groups.values()].map((g) => {
+    const approved = orders.filter(
+      (o) => o.status === 'aprovada' && (level === 'account' || o.utmCampaign === g.row.campaignName)
+    );
+    const enriched = approved.map((o) =>
+      enrichOrder(
+        {
+          status: o.status,
+          amountCents: o.amountCents,
+          gatewayFeeCents: o.gatewayFeeCents,
+          partnerFeeCents: o.partnerFeeCents,
+          paymentType: o.paymentType,
+          product: o.product
+        },
+        feeMap,
+        costMap,
+        tax
+      )
+    );
+    const grossCents = enriched.reduce((s, o) => s + o.grossCents, 0);
+    const netCents = enriched.reduce((s, o) => s + o.netCents, 0);
+    return {
+      id: g.row.id,
+      accountName: g.row.accountName,
+      campaignName: g.row.campaignName,
+      adsetName: g.row.adsetName,
+      adName: g.row.adName,
+      name: keyOf(g.row),
+      status: g.row.status,
+      spendCents: g.spendCents,
+      impressions: g.impressions,
+      clicks: g.clicks,
+      initiateCheckout: g.initiateCheckout,
+      salesApproved: approved.length,
+      grossCents,
+      netCents,
+      ...calcCampaignMetrics({
+        spendCents: g.spendCents,
+        impressions: g.impressions,
+        clicks: g.clicks,
+        initiateCheckout: g.initiateCheckout,
+        salesApproved: approved.length,
+        grossCents,
+        netCents
+      })
+    };
+  });
+  out.sort((a, b) => b.profitCents - a.profitCents);
+  return sendJson(res, 200, { ok: true, rows: out });
+});
+
+route('POST', '/platform/spend', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const platform = String(b.platform ?? 'meta');
+  const level = String(b.level ?? 'campaign');
+  const spend = Number(b.spendCents ?? Math.round(Number(b.spend ?? 0) * 100));
+  if (!b.campaignName && level !== 'account') {
+    return sendError(res, 400, 'Informe o nome da campanha.');
+  }
+  const date = parseDate(typeof b.date === 'string' ? b.date : null, new Date());
+  const [row] = await db
+    .insert(schema.campaignMetrics)
+    .values({
+      platform,
+      level,
+      accountName: String(b.accountName ?? ''),
+      campaignName: String(b.campaignName ?? ''),
+      adsetName: String(b.adsetName ?? ''),
+      adName: String(b.adName ?? ''),
+      date,
+      status: String(b.status ?? 'ativo'),
+      spendCents: spend,
+      budgetCents: Number(b.budgetCents ?? 0),
+      impressions: Number(b.impressions ?? 0),
+      clicks: Number(b.clicks ?? 0),
+      initiateCheckout: Number(b.initiateCheckout ?? 0),
+      utmCampaign: String(b.utmCampaign ?? b.campaignName ?? ''),
+      utmMedium: String(b.utmMedium ?? ''),
+      utmSource: String(b.utmSource ?? platform),
+      utmContent: String(b.utmContent ?? ''),
+      utmTerm: String(b.utmTerm ?? '')
+    })
+    .returning();
+  return sendJson(res, 200, { ok: true, row });
+});
+
+route('POST', '/platform/bulk', async (db, req, res) => {
+  const b = (req.body ?? {}) as { ids?: number[]; action?: string; valueCents?: number };
+  const ids = (b.ids ?? []).map(Number);
+  const action = String(b.action ?? '');
+  if (ids.length === 0) return sendError(res, 400, 'Nenhuma linha selecionada.');
+  if (action === 'ativar' || action === 'pausar') {
+    for (const id of ids) {
+      await db
+        .update(schema.campaignMetrics)
+        .set({ status: action === 'ativar' ? 'ativo' : 'pausado' })
+        .where(eq(schema.campaignMetrics.id, id));
+    }
+  } else if (action === 'aumentar_orcamento' || action === 'diminuir_orcamento' || action === 'definir_orcamento') {
+    const value = Number(b.valueCents ?? 0);
+    for (const id of ids) {
+      const [row] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, id)).limit(1);
+      if (!row) continue;
+      const next =
+        action === 'definir_orcamento'
+          ? value
+          : action === 'aumentar_orcamento'
+            ? row.budgetCents + value
+            : Math.max(0, row.budgetCents - value);
+      await db.update(schema.campaignMetrics).set({ budgetCents: next }).where(eq(schema.campaignMetrics.id, id));
+    }
+  } else {
+    return sendError(res, 400, 'Ação inválida.');
+  }
+  return sendJson(res, 200, { ok: true, updated: ids.length });
+});
+
+route('DELETE', '/platform/rows', async (db, req, res) => {
+  const b = (req.body ?? {}) as { ids?: number[] };
+  const ids = (b.ids ?? []).map(Number);
+  for (const id of ids) {
+    await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, id));
+  }
+  return sendJson(res, 200, { ok: true, deleted: ids.length });
+});
+
+// -------------------------------------------------------------------- UTMs
+const UTM_FIELDS = ['utm_campaign', 'utm_medium', 'utm_content', 'utm_source', 'utm_term', 'src', 'sck'] as const;
+type UtmField = (typeof UTM_FIELDS)[number];
+
+route('GET', '/utms', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const groupBy = (UTM_FIELDS.includes(q.get('groupBy') as UtmField) ? q.get('groupBy') : 'utm_campaign') as UtmField;
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const { feeMap, costMap, tax } = await taxMaps(db);
+  const orders = await db
+    .select()
+    .from(schema.orders)
+    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const spendRows = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(
+      and(
+        eq(schema.campaignMetrics.level, 'campaign'),
+        gte(schema.campaignMetrics.date, from),
+        lte(schema.campaignMetrics.date, to)
+      )
+    );
+  const orderField = (o: (typeof orders)[number]): string => {
+    switch (groupBy) {
+      case 'utm_campaign': return o.utmCampaign;
+      case 'utm_medium': return o.utmMedium;
+      case 'utm_content': return o.utmContent;
+      case 'utm_source': return o.utmSource;
+      case 'utm_term': return o.utmTerm;
+      case 'src': return o.src;
+      case 'sck': return o.sck;
+    }
+  };
+  const spendField = (r: (typeof spendRows)[number]): string => {
+    switch (groupBy) {
+      case 'utm_campaign': return r.utmCampaign;
+      case 'utm_medium': return r.utmMedium;
+      case 'utm_content': return r.utmContent;
+      case 'utm_source': return r.utmSource;
+      case 'utm_term': return r.utmTerm;
+      default: return '';
+    }
+  };
+  const groups = new Map<string, { sales: number; grossCents: number; netCents: number; spendCents: number; clicks: number }>();
+  for (const o of orders.filter((x) => x.status === 'aprovada')) {
+    const k = orderField(o) || '(sem utm)';
+    const g = groups.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, clicks: 0 };
+    const e = enrichOrder(
+      { status: o.status, amountCents: o.amountCents, gatewayFeeCents: o.gatewayFeeCents, partnerFeeCents: o.partnerFeeCents, paymentType: o.paymentType, product: o.product },
+      feeMap, costMap, tax
+    );
+    g.sales += 1;
+    g.grossCents += e.grossCents;
+    g.netCents += e.netCents;
+    groups.set(k, g);
+  }
+  for (const r of spendRows) {
+    const k = spendField(r) || '(sem utm)';
+    const g = groups.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, clicks: 0 };
+    g.spendCents += r.spendCents;
+    g.clicks += r.clicks;
+    groups.set(k, g);
+  }
+  const rows = [...groups.entries()]
+    .map(([name, g]) => ({
+      name,
+      ...g,
+      roas: g.spendCents > 0 ? g.grossCents / g.spendCents : null,
+      cpaCents: g.sales > 0 ? Math.round(g.spendCents / g.sales) : null,
+      profitCents: g.netCents - g.spendCents
+    }))
+    .sort((a, b) => b.grossCents - a.grossCents);
+  return sendJson(res, 200, { ok: true, groupBy, rows });
+});
+
+// -------------------------------------------------------------- integrações
+route('GET', '/integrations', async (db, req, res) => {
+  const accounts = await db.select().from(schema.adAccounts).orderBy(asc(schema.adAccounts.id));
+  const webhookRows = await db.select().from(schema.webhooks).orderBy(asc(schema.webhooks.id));
+  const pixelRows = await db.select().from(schema.pixels).orderBy(asc(schema.pixels.id));
+  const origin = getOrigin(req);
+  const [lastPurchase] = await db
+    .select()
+    .from(schema.pixelEvents)
+    .where(eq(schema.pixelEvents.eventName, 'Purchase'))
+    .orderBy(desc(schema.pixelEvents.occurredAt))
+    .limit(1);
+  const [lastWebhook] = await db
+    .select()
+    .from(schema.webhookEvents)
+    .orderBy(desc(schema.webhookEvents.receivedAt))
+    .limit(1);
+  return sendJson(res, 200, {
+    ok: true,
+    accounts,
+    webhooks: webhookRows.map((w) => publicWebhook(w, origin)),
+    pixels: pixelRows.map(publicPixel),
+    lastPurchase: lastPurchase
+      ? { occurredAt: new Date(lastPurchase.occurredAt).getTime(), status: lastPurchase.status, detail: lastPurchase.detail }
+      : null,
+    lastWebhook: lastWebhook
+      ? { receivedAt: new Date(lastWebhook.receivedAt).getTime(), label: lastWebhook.eventLabel, status: lastWebhook.status }
+      : null
+  });
+});
+
+route('POST', '/ad-accounts', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
+  const values = {
+    platform: String(b.platform),
+    name: String(b.name),
+    accountId: String(b.accountId ?? ''),
+    status: String(b.status ?? 'conectada')
+  };
+  const [row] = b.id
+    ? await db.update(schema.adAccounts).set(values).where(eq(schema.adAccounts.id, Number(b.id))).returning()
+    : await db.insert(schema.adAccounts).values(values).returning();
+  return sendJson(res, 200, { ok: true, account: row });
+});
+
+route('DELETE', '/ad-accounts/:id', async (db, _req, res, params) => {
+  await db.delete(schema.adAccounts).where(eq(schema.adAccounts.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+route('POST', '/webhooks', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
+  const values = {
+    platform: String(b.platform),
+    name: String(b.name),
+    status: String(b.status ?? 'ativo'),
+    token: String(b.token ?? '')
+  };
+  const [row] = b.id
+    ? await db.update(schema.webhooks).set(values).where(eq(schema.webhooks.id, Number(b.id))).returning()
+    : await db.insert(schema.webhooks).values(values).returning();
+  return sendJson(res, 200, { ok: true, webhook: publicWebhook(row, getOrigin(req)) });
+});
+
+route('DELETE', '/webhooks/:id', async (db, _req, res, params) => {
+  await db.delete(schema.webhooks).where(eq(schema.webhooks.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+route('POST', '/webhooks/:id/test', async (db, _req, res, params) => {
+  const [w] = await db.select().from(schema.webhooks).where(eq(schema.webhooks.id, Number(params.id))).limit(1);
+  if (!w) return sendError(res, 404, 'Webhook não encontrado.');
+  await db.insert(schema.webhookEvents).values({
+    webhookId: w.id,
+    platform: w.platform,
+    eventLabel: 'Evento de teste',
+    status: 'ok',
+    rawPayload: { test: true, at: new Date().toISOString() }
+  });
+  await db
+    .update(schema.webhooks)
+    .set({ lastEventAt: new Date(), lastEventLabel: 'Evento de teste', lastEventStatus: 'ok' })
+    .where(eq(schema.webhooks.id, w.id));
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------------------- pixels
+route('GET', '/pixels', async (db, _req, res) => {
+  const rows = await db.select().from(schema.pixels).orderBy(asc(schema.pixels.id));
+  return sendJson(res, 200, { ok: true, pixels: rows.map(publicPixel) });
+});
+
+route('POST', '/pixels', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
+  const values = {
+    platform: String(b.platform),
+    name: String(b.name),
+    pixelId: String(b.pixelId ?? ''),
+    purchaseTrigger: String(b.purchaseTrigger ?? 'aprovadas'),
+    valueMode: String(b.valueMode ?? 'total'),
+    checkoutEvent: String(b.checkoutEvent ?? 'botao_pagina'),
+    // Token novo só sobrescreve quando informado (campo mascarado na UI).
+    ...(typeof b.accessToken === 'string' && b.accessToken.length > 0
+      ? { accessToken: b.accessToken }
+      : {})
+  };
+  let row;
+  if (b.id) {
+    [row] = await db.update(schema.pixels).set(values).where(eq(schema.pixels.id, Number(b.id))).returning();
+  } else {
+    [row] = await db.insert(schema.pixels).values({ ...values, accessToken: values.accessToken ?? '' }).returning();
+  }
+  return sendJson(res, 200, { ok: true, pixel: publicPixel(row) });
+});
+
+route('DELETE', '/pixels/:id', async (db, _req, res, params) => {
+  await db.delete(schema.pixels).where(eq(schema.pixels.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+route('GET', '/pixels/:id/snippet', async (db, _req, res, params) => {
+  const [row] = await db.select().from(schema.pixels).where(eq(schema.pixels.id, Number(params.id))).limit(1);
+  if (!row) return sendError(res, 404, 'Pixel não encontrado.');
+  return sendJson(res, 200, { ok: true, snippet: pixelSnippet(row.pixelId, row.checkoutEvent) });
+});
+
+// ------------------------------------------------------------------- regras
+route('GET', '/rules', async (db, _req, res) => {
+  const rows = await db.select().from(schema.rules).orderBy(asc(schema.rules.id));
+  return sendJson(res, 200, { ok: true, rules: rows });
+});
+
+route('POST', '/rules', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  if (!b.name || !b.action || !b.metric) return sendError(res, 400, 'Informe nome, ação e métrica.');
+  const values = {
+    name: String(b.name),
+    product: String(b.product ?? ''),
+    platform: String(b.platform ?? 'meta'),
+    targetType: String(b.targetType ?? 'campaign'),
+    nameFilter: String(b.nameFilter ?? ''),
+    action: String(b.action),
+    actionValueCents: Number(b.actionValueCents ?? 0),
+    metric: String(b.metric),
+    operator: String(b.operator ?? '>'),
+    threshold: Number(b.threshold ?? 0),
+    periodDays: Number(b.periodDays ?? 7),
+    frequencyMinutes: Number(b.frequencyMinutes ?? 15),
+    dailyLimit: Number(b.dailyLimit ?? 10),
+    active: b.active !== false
+  };
+  const [row] = b.id
+    ? await db.update(schema.rules).set(values).where(eq(schema.rules.id, Number(b.id))).returning()
+    : await db.insert(schema.rules).values(values).returning();
+  return sendJson(res, 200, { ok: true, rule: row });
+});
+
+route('DELETE', '/rules/:id', async (db, _req, res, params) => {
+  await db.delete(schema.rules).where(eq(schema.rules.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------------------- taxas
+route('GET', '/taxes', async (db, _req, res) => {
+  const [tax] = await db.select().from(schema.taxSettings).limit(1);
+  const fees = await db.select().from(schema.paymentFees);
+  const costs = await db.select().from(schema.productCosts);
+  return sendJson(res, 200, { ok: true, tax, paymentFees: fees, productCosts: costs });
+});
+
+route('POST', '/taxes', async (db, req, res) => {
+  const b = (req.body ?? {}) as {
+    tax?: { salesTaxPct?: number; adSpendTaxPct?: number; extraTaxPct?: number };
+    paymentFees?: Array<{ paymentType: string; pct: number }>;
+    productCosts?: Array<{ product: string; costCents: number }>;
+  };
+  if (b.tax) {
+    const [row] = await db.select().from(schema.taxSettings).limit(1);
+    if (row) {
+      await db
+        .update(schema.taxSettings)
+        .set({
+          salesTaxPct: Number(b.tax.salesTaxPct ?? row.salesTaxPct),
+          adSpendTaxPct: Number(b.tax.adSpendTaxPct ?? row.adSpendTaxPct),
+          extraTaxPct: Number(b.tax.extraTaxPct ?? row.extraTaxPct)
+        })
+        .where(eq(schema.taxSettings.id, row.id));
+    }
+  }
+  if (Array.isArray(b.paymentFees)) {
+    for (const f of b.paymentFees) {
+      const [row] = await db
+        .select()
+        .from(schema.paymentFees)
+        .where(eq(schema.paymentFees.paymentType, f.paymentType))
+        .limit(1);
+      if (row) {
+        await db.update(schema.paymentFees).set({ pct: Number(f.pct) }).where(eq(schema.paymentFees.id, row.id));
+      } else {
+        await db.insert(schema.paymentFees).values({ paymentType: f.paymentType, pct: Number(f.pct), basis: 'faturamento' });
+      }
+    }
+  }
+  if (Array.isArray(b.productCosts)) {
+    for (const c of b.productCosts) {
+      const [row] = await db
+        .select()
+        .from(schema.productCosts)
+        .where(eq(schema.productCosts.product, c.product))
+        .limit(1);
+      if (row) {
+        await db.update(schema.productCosts).set({ costCents: Number(c.costCents) }).where(eq(schema.productCosts.id, row.id));
+      } else {
+        await db.insert(schema.productCosts).values({ product: c.product, costCents: Number(c.costCents) });
+      }
+    }
+  }
+  return sendJson(res, 200, { ok: true });
+});
+
+// ---------------------------------------------------------------- despesas
+route('GET', '/expenses', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const rows = await db
+    .select()
+    .from(schema.expenses)
+    .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)))
+    .orderBy(desc(schema.expenses.date));
+  return sendJson(res, 200, { ok: true, expenses: rows });
+});
+
+route('POST', '/expenses', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const amount = Number(b.amountCents ?? Math.round(Number(b.amount ?? 0) * 100));
+  if (!b.name || !amount) return sendError(res, 400, 'Informe nome e valor.');
+  const [row] = await db
+    .insert(schema.expenses)
+    .values({ name: String(b.name), amountCents: amount, date: parseDate(typeof b.date === 'string' ? b.date : null, new Date()) })
+    .returning();
+  return sendJson(res, 200, { ok: true, expense: row });
+});
+
+route('DELETE', '/expenses/:id', async (db, _req, res, params) => {
+  await db.delete(schema.expenses).where(eq(schema.expenses.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------------ metas diárias
+route('GET', '/goals', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const rows = await db
+    .select()
+    .from(schema.goals)
+    .where(and(gte(schema.goals.date, from), lte(schema.goals.date, to)))
+    .orderBy(asc(schema.goals.date));
+  return sendJson(res, 200, { ok: true, goals: rows });
+});
+
+route('POST', '/goals', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const target = Number(b.targetCents ?? Math.round(Number(b.target ?? 0) * 100));
+  if (!target) return sendError(res, 400, 'Informe o valor da meta.');
+  const [row] = await db
+    .insert(schema.goals)
+    .values({
+      date: parseDate(typeof b.date === 'string' ? b.date : null, new Date()),
+      type: String(b.type ?? 'liquido'),
+      targetCents: target
+    })
+    .returning();
+  return sendJson(res, 200, { ok: true, goal: row });
+});
+
+route('DELETE', '/goals/:id', async (db, _req, res, params) => {
+  await db.delete(schema.goals).where(eq(schema.goals.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+// --------------------------------------------------------------- relatórios
+route('GET', '/report', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const singleDay = from.toDateString() === to.toDateString();
+  const { feeMap, costMap, tax } = await taxMaps(db);
+  const orders = await db
+    .select()
+    .from(schema.orders)
+    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const metrics = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(
+      and(
+        eq(schema.campaignMetrics.level, 'campaign'),
+        gte(schema.campaignMetrics.date, from),
+        lte(schema.campaignMetrics.date, to)
+      )
+    );
+  const expenses = await db
+    .select()
+    .from(schema.expenses)
+    .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)));
+  const buckets = new Map<string, { sales: number; grossCents: number; netCents: number; spendCents: number; expensesCents: number }>();
+  const keyOf = (d: Date) =>
+    singleDay
+      ? `${d.getHours().toString().padStart(2, '0')}:00`
+      : d.toISOString().slice(0, 10);
+  const bucket = (d: Date) => {
+    const k = keyOf(d);
+    const b = buckets.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, expensesCents: 0 };
+    buckets.set(k, b);
+    return b;
+  };
+  for (const o of orders.filter((x) => x.status === 'aprovada')) {
+    const e = enrichOrder(
+      { status: o.status, amountCents: o.amountCents, gatewayFeeCents: o.gatewayFeeCents, partnerFeeCents: o.partnerFeeCents, paymentType: o.paymentType, product: o.product },
+      feeMap, costMap, tax
+    );
+    const b = bucket(new Date(o.date));
+    b.sales += 1;
+    b.grossCents += e.grossCents;
+    b.netCents += e.netCents;
+  }
+  for (const m of metrics) bucket(new Date(m.date)).spendCents += m.spendCents;
+  for (const e of expenses) bucket(new Date(e.date)).expensesCents += e.amountCents;
+  const rows = [...buckets.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([label, b]) => ({
+      label,
+      ...b,
+      profitCents: b.netCents - b.spendCents - b.expensesCents,
+      roas: b.spendCents > 0 ? b.grossCents / b.spendCents : null
+    }));
+  return sendJson(res, 200, { ok: true, hourly: singleDay, rows });
+});
+
+// ----------------------------------------------------------------- eventos
+route('GET', '/events', async (db, req, res) => {
+  const q = queryParams(req.url);
+  const now = new Date();
+  const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = endOfDay(parseDate(q.get('to'), now));
+  const eventRows = await db
+    .select({ name: schema.pixelEvents.eventName, status: schema.pixelEvents.status, n: sql<number>`count(*)` })
+    .from(schema.pixelEvents)
+    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+    .groupBy(schema.pixelEvents.eventName, schema.pixelEvents.status);
+  const count = (n: string) =>
+    eventRows.filter((r) => r.name === n).reduce((s, r) => s + Number(r.n), 0);
+  const funnel = clampFunnel({
+    pageView: count('PageView'),
+    viewContent: count('ViewContent'),
+    addToCart: count('AddToCart'),
+    initiateCheckout: count('InitiateCheckout'),
+    purchase: count('Purchase')
+  });
+  const ok = eventRows.filter((r) => r.status === 'ok').reduce((s, r) => s + Number(r.n), 0);
+  const erro = eventRows.filter((r) => r.status === 'erro').reduce((s, r) => s + Number(r.n), 0);
+  const latest = await db
+    .select()
+    .from(schema.pixelEvents)
+    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+    .orderBy(desc(schema.pixelEvents.occurredAt))
+    .limit(100);
+  const webhookLatest = await db
+    .select()
+    .from(schema.webhookEvents)
+    .orderBy(desc(schema.webhookEvents.receivedAt))
+    .limit(50);
+  return sendJson(res, 200, { ok: true, funnel, total: ok + erro, okCount: ok, erroCount: erro, events: latest, webhookEvents: webhookLatest });
+});
+
+// ------------------------------------------------------------ notificações
+route('GET', '/notifications', async (db, _req, res) => {
+  const [row] = await db.select().from(schema.notificationSettings).limit(1);
+  return sendJson(res, 200, { ok: true, notifications: row ?? null });
+});
+
+route('POST', '/notifications', async (db, req, res) => {
+  const b = (req.body ?? {}) as { salesApproved?: boolean; salesPending?: boolean; reportTimes?: string };
+  const [row] = await db.select().from(schema.notificationSettings).limit(1);
+  if (row) {
+    await db
+      .update(schema.notificationSettings)
+      .set({
+        salesApproved: b.salesApproved ?? row.salesApproved,
+        salesPending: b.salesPending ?? row.salesPending,
+        reportTimes: b.reportTimes ?? row.reportTimes
+      })
+      .where(eq(schema.notificationSettings.id, row.id));
+  }
+  return sendJson(res, 200, { ok: true });
+});
+
+// --------------------------------------------------------- perfil / conta
+route('GET', '/profile', async (db, _req, res) => {
+  const [row] = await db.select().from(schema.profile).limit(1);
+  return sendJson(res, 200, { ok: true, profile: row ?? null });
+});
+
+route('POST', '/profile', async (db, req, res) => {
+  const b = (req.body ?? {}) as { name?: string; email?: string };
+  const [row] = await db.select().from(schema.profile).limit(1);
+  if (row) {
+    await db
+      .update(schema.profile)
+      .set({ name: String(b.name ?? row.name), email: String(b.email ?? row.email) })
+      .where(eq(schema.profile.id, row.id));
+  }
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------------- dashboards
+route('GET', '/dashboards', async (db, _req, res) => {
+  const rows = await db.select().from(schema.dashboards).orderBy(asc(schema.dashboards.position));
+  return sendJson(res, 200, { ok: true, dashboards: rows });
+});
+
+route('POST', '/dashboards', async (db, req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  if (!b.name) return sendError(res, 400, 'Informe o nome do dashboard.');
+  const values = {
+    name: String(b.name),
+    revenueType: String(b.revenueType ?? 'liquido'),
+    timezone: String(b.timezone ?? 'America/Sao_Paulo'),
+    currency: String(b.currency ?? 'BRL'),
+    countInterest: b.countInterest === true,
+    countShipping: b.countShipping === true,
+    position: Number(b.position ?? 0)
+  };
+  const [row] = b.id
+    ? await db.update(schema.dashboards).set(values).where(eq(schema.dashboards.id, Number(b.id))).returning()
+    : await db.insert(schema.dashboards).values(values).returning();
+  return sendJson(res, 200, { ok: true, dashboard: row });
+});
+
+route('DELETE', '/dashboards/:id', async (db, _req, res, params) => {
+  await db.delete(schema.dashboards).where(eq(schema.dashboards.id, Number(params.id)));
+  return sendJson(res, 200, { ok: true });
+});
+
+route('POST', '/dashboards/:id/move', async (db, req, res, params) => {
+  const b = (req.body ?? {}) as { direction?: string };
+  const id = Number(params.id);
+  const rows = await db.select().from(schema.dashboards).orderBy(asc(schema.dashboards.position));
+  const i = rows.findIndex((r) => r.id === id);
+  if (i < 0) return sendError(res, 404, 'Dashboard não encontrado.');
+  const j = b.direction === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= rows.length) return sendJson(res, 200, { ok: true });
+  const a = rows[i];
+  const c = rows[j];
+  await db.update(schema.dashboards).set({ position: c.position }).where(eq(schema.dashboards.id, a.id));
+  await db.update(schema.dashboards).set({ position: a.position }).where(eq(schema.dashboards.id, c.id));
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------ dados de demonstração
+route('POST', '/seed-demo', async (db, _req, res) => {
+  const existing = await db.select({ id: schema.orders.id }).from(schema.orders).limit(1);
+  if (existing.length > 0) {
+    return sendJson(res, 200, { ok: true, seeded: false, reason: 'já existem pedidos' });
+  }
+  const today = new Date();
+  const day = (n: number) => {
+    const d = new Date(today);
+    d.setDate(d.getDate() - n);
+    d.setHours(12, 0, 0, 0);
+    return d;
+  };
+  const demoOrders = [
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 0, utm: 'galinheiro' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'cartao', days: 0, utm: 'galinheiro' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 1, utm: 'galinheiro' },
+    { product: 'Mapa Visual dos Salmos', amount: 2700, pay: 'pix', days: 1, utm: 'salmos' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'boleto', days: 2, utm: 'galinheiro' },
+    { product: 'Efeito Seda — 65 Receitas Coreanas', amount: 1200, pay: 'cartao', days: 2, utm: 'mina' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 3, utm: 'galinheiro' },
+    { product: 'Mapa Visual dos Salmos', amount: 2700, pay: 'pix', days: 4, utm: 'salmos' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 5, utm: 'galinheiro' },
+    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'cartao', days: 6, utm: 'galinheiro' }
+  ];
+  for (const o of demoOrders) {
+    await db.insert(schema.orders).values({
+      externalId: null,
+      status: 'aprovada',
+      product: o.product,
+      paymentType: o.pay,
+      amountCents: o.amount,
+      gatewayFeeCents: Math.round(o.amount * 0.0149),
+      partnerFeeCents: 0,
+      email: 'demo@exemplo.com',
+      date: day(o.days),
+      utmSource: 'facebook',
+      utmMedium: 'cpc',
+      utmCampaign: o.utm,
+      isDemo: true
+    });
+  }
+  for (const [platform, campaign, spend, impr, clicks, ic] of [
+    ['meta', 'galinheiro', 33310, 45200, 1180, 96],
+    ['meta', 'salmos', 8210, 12400, 340, 22],
+    ['tiktok', 'galinheiro', 5400, 9800, 210, 14],
+    ['kwai', 'galinheiro', 2100, 4300, 95, 6]
+  ] as const) {
+    await db.insert(schema.campaignMetrics).values({
+      platform,
+      level: 'campaign',
+      accountName: 'Conta Demo',
+      campaignName: campaign,
+      date: day(0),
+      status: 'ativo',
+      spendCents: spend,
+      budgetCents: spend + 5000,
+      impressions: impr,
+      clicks,
+      initiateCheckout: ic,
+      utmCampaign: campaign,
+      utmSource: platform === 'meta' ? 'facebook' : platform,
+      utmMedium: 'cpc',
+      isDemo: true
+    });
+  }
+  // Funil de demonstração — sempre decrescente
+  const funnel: Array<[string, number]> = [
+    ['PageView', 120],
+    ['ViewContent', 95],
+    ['AddToCart', 60],
+    ['InitiateCheckout', 40],
+    ['Purchase', 18]
+  ];
+  for (const [name, n] of funnel) {
+    for (let i = 0; i < n; i++) {
+      await db.insert(schema.pixelEvents).values({
+        eventName: name,
+        occurredAt: day(0),
+        status: 'ok',
+        detail: 'demonstração',
+        isDemo: true
+      });
+    }
+  }
+  await db.insert(schema.expenses).values({
+    name: 'Despesa demo — ferramenta',
+    amountCents: 4990,
+    date: day(1),
+    isDemo: true
+  });
+  return sendJson(res, 200, { ok: true, seeded: true });
+});
+
+route('POST', '/clear-demo', async (db, _req, res) => {
+  await db.delete(schema.orders).where(eq(schema.orders.isDemo, true));
+  await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.isDemo, true));
+  await db.delete(schema.pixelEvents).where(eq(schema.pixelEvents.isDemo, true));
+  await db.delete(schema.expenses).where(eq(schema.expenses.isDemo, true));
+  return sendJson(res, 200, { ok: true });
+});
+
+// ------------------------------------------------------------------ entrada
+export async function handleDashboardApi(req: ReqLike, res: ResLike): Promise<void> {
+  const path = apiPath(req.url);
+  const method = (req.method || 'GET').toUpperCase();
+  try {
+    const db = await getDb();
+    if (!PUBLIC_PATHS.has(path) && !isAuthenticated(req)) {
+      return sendError(res, 401, 'Não autenticado. Faça login no painel.');
+    }
+    for (const r of routes) {
+      if (r.method !== method) continue;
+      const params = matchPattern(r.pattern, path);
+      if (params) {
+        await r.handler(db, req, res, params);
+        return;
+      }
+    }
+    return sendError(res, 404, `Rota não encontrada: ${method} ${path}`);
+  } catch (e) {
+    console.error('[venda-ativa] erro na API:', e);
+    return sendError(res, 500, (e as Error).message || 'Erro interno.');
+  }
+}

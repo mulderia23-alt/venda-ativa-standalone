@@ -1,0 +1,122 @@
+// Componentes base do painel.
+import { useState, type ReactNode } from 'react';
+
+export function Card({ title, subtitle, children, actions }: { title?: string; subtitle?: string; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <section className="card">
+      {(title || actions) && (
+        <header className="card-head">
+          <div>
+            {title && <h3>{title}</h3>}
+            {subtitle && <p className="muted">{subtitle}</p>}
+          </div>
+          {actions && <div className="card-actions">{actions}</div>}
+        </header>
+      )}
+      <div className="card-body">{children}</div>
+    </section>
+  );
+}
+
+export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'warn' }) {
+  return (
+    <div className={`stat ${tone ? 'tone-' + tone : ''}`}>
+      <span className="stat-label">{label}</span>
+      <strong className="stat-value">{value}</strong>
+      {sub && <span className="stat-sub">{sub}</span>}
+    </div>
+  );
+}
+
+export function Btn({ children, onClick, variant, type, disabled }: { children: ReactNode; onClick?: () => void; variant?: 'primary' | 'ghost' | 'danger'; type?: 'button' | 'submit'; disabled?: boolean }) {
+  return (
+    <button type={type || 'button'} className={`btn ${variant ? 'btn-' + variant : ''}`} onClick={onClick} disabled={disabled}>
+      {children}
+    </button>
+  );
+}
+
+export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint && <span className="field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+export function Badge({ children, tone }: { children: ReactNode; tone?: 'good' | 'bad' | 'warn' | 'muted' }) {
+  return <span className={`badge ${tone ? 'badge-' + tone : ''}`}>{children}</span>;
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="empty">{children}</p>;
+}
+
+export function ErrorBox({ message, onClose }: { message: string; onClose?: () => void }) {
+  return (
+    <div className="error-box" role="alert">
+      <span>{message}</span>
+      {onClose && (
+        <button className="error-close" onClick={onClose} aria-label="Fechar">
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <header className="modal-head">
+          <h3>{title}</h3>
+          <button className="modal-close" onClick={onClose} aria-label="Fechar">
+            ×
+          </button>
+        </header>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function useConfirm() {
+  const [pending, setPending] = useState<{ message: string; run: () => void } | null>(null);
+  const ask = (message: string, run: () => void) => setPending({ message, run });
+  const node = pending ? (
+    <Modal title="Confirmar" onClose={() => setPending(null)}>
+      <p>{pending.message}</p>
+      <div className="row-end">
+        <Btn variant="ghost" onClick={() => setPending(null)}>
+          Cancelar
+        </Btn>
+        <Btn
+          variant="danger"
+          onClick={() => {
+            const run = pending.run;
+            setPending(null);
+            run();
+          }}
+        >
+          Confirmar
+        </Btn>
+      </div>
+    </Modal>
+  ) : null;
+  return { ask, node };
+}
+
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: Array<{ id: T; label: string }>; value: T; onChange: (v: T) => void }) {
+  return (
+    <div className="tabs" role="tablist">
+      {tabs.map((t) => (
+        <button key={t.id} role="tab" aria-selected={value === t.id} className={value === t.id ? 'active' : ''} onClick={() => onChange(t.id)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}

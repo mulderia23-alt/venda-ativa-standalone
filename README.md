@@ -1,0 +1,170 @@
+# Venda Ativa — app standalone (Vercel + Neon)
+
+Rastreador próprio de vendas, réplica funcional da UTMify, só para **Facebook, TikTok e Kwai**
+(sem Google, sem Taboola). Recebe os webhooks da **Wiapy** numa URL pública, grava os pedidos
+no banco e, em venda aprovada, envia o evento **Purchase** para a **Meta Conversions API**.
+
+> **Por que este app existe:** o painel original vivia dentro do Muse, sem endereço público —
+> a Wiapy não conseguia mandar webhooks para ele (a URL gerada não existia). Aqui o app é
+> standalone: o deploy na Vercel dá a ele um domínio público real, e o webhook da Wiapy chega
+> em `https://<seu-dominio>/api/webhooks/wiapy`.
+
+## O que o painel tem (16 seções, em pt-BR, R$, GMT-3)
+
+| Seção | O que faz |
+|---|---|
+| Resumo | Faturamento bruto/líquido, lucro, ROAS, ROI, margem, CPA, funil, vendas por produto/fonte/pagamento, vendas sem UTM, metas diárias |
+| Meta / TikTok / Kwai | Contas, campanhas, conjuntos e anúncios; gasto manual, ações em massa (ativar/pausar/ajustar orçamento), métricas completas |
+| UTMs | Gasto e cliques cruzados com vendas, agrupados por utm_campaign/medium/content/source/term/src/sck + exportar CSV |
+| Integrações | Contas de anúncio, webhooks (URL de recebimento + Copiar), pixels (snippet fbq + Copiar), gerador de UTMs + script de passagem, testes |
+| Regras | Automação por métrica (ativar/pausar/ajustar orçamento) |
+| Taxas | Impostos, taxa por forma de pagamento, custo por produto |
+| Despesas | Despesas adicionais (entram no lucro) |
+| Relatórios | Por dia (ou por hora, num único dia) + exportar CSV; metas diárias |
+| Pedidos | Entrada manual + importar CSV + exportar CSV |
+| Eventos | Funil do pixel + contadores ok/erro + eventos de webhook recebidos |
+| Notificações | Avisos de venda e horários dos relatórios |
+| Assinatura | Uso do deploy (sem mensalidade) |
+| Minha conta | Nome e e-mail |
+| Avançado | Múltiplos dashboards |
+
+### Fórmulas (iguais às da UTMify)
+
+- **Fat. Bruto** = Venda − taxa gateway − coprodutor/afiliado (+ Frete + Juros se habilitado)
+- **Fat. Líq.** = Fat. Bruto − Taxas − Impostos − Custo do produto
+- **Lucro** = Fat. Líq. − Gastos − Despesas
+- **ROAS** = Fat. Bruto / Gastos · **Margem** = Lucro / Fat. Líq. · **ROI** = Fat. Líq. / Gastos Totais
+- **CPA** = Gastos / Vendas aprovadas
+- Com gasto zero, ROAS/ROI/CPA mostram **"—"**, nunca número. O funil nunca é invertido
+  (cada etapa é no máximo a anterior).
+
+## Stack
+
+- **Frontend:** Vite + React 18 (SPA, tema escuro, marca V$)
+- **Backend:** Vercel Serverless Functions em `api/` (Node, sem framework)
+- **Banco:** Postgres (Neon free tier) via Drizzle ORM + migrações em `drizzle/`
+- **Auth:** senha via variável de ambiente, cookie de sessão httpOnly (HMAC)
+- **Webhook:** `POST /api/webhooks/wiapy` (público, sem login)
+
+## 1. Criar o banco (Neon, gratuito)
+
+1. Crie uma conta em https://neon.tech e um projeto (região mais perto: US East).
+2. Copie a **connection string** (formato `postgres://usuario:senha@ep-xxx.../neondb?sslmode=require`).
+3. Ela vai para a variável `DATABASE_URL` (abaixo).
+
+## 2. Variáveis de ambiente
+
+Copie `.env.example` para `.env.local` (dev) ou cadastre no Vercel
+(**Project → Settings → Environment Variables** — marque Production, Preview e Development):
+
+| Variável | Obrigatória | Para quê |
+|---|---|---|
+| `DATABASE_URL` | sim | Connection string do Neon |
+| `DASHBOARD_PASSWORD` | sim | Senha de acesso ao painel |
+| `SESSION_SECRET` | não | Segredo do cookie de sessão (se vazio, usa a senha) |
+| `META_CAPI_TOKEN` | recomendado | Token da Conversions API — gere em Gerenciador de Eventos Meta → pixel → Configurações → Conversions API → Gerar token. Sem ele, o Purchase não é enviado ao Meta |
+| `META_TEST_EVENT_CODE` | não | Código de evento de teste da Meta (só para testes) |
+| `WIAPY_WEBHOOK_TOKEN` | não | Token do webhook — deve ser o **mesmo** valor do campo "Token para autenticação" na Wiapy. Se vazio, o endpoint aceita sem validar |
+
+> **Nunca** coloque tokens ou senhas no código ou no repositório. O token da Meta e a senha
+> do painel vivem só nas variáveis de ambiente (ou no campo mascarado do pixel, guardado no
+> seu próprio banco e nunca exibido).
+
+## 3. Deploy na Vercel
+
+1. Suba este diretório para um repositório no GitHub (privado ou público, sem segredos).
+2. Na Vercel: **Add New → Project → Import** o repositório.
+3. Framework Preset: **Vite** (detectado automaticamente). Build Command: `npm run build`.
+   Output Directory: `dist`.
+4. Cadastre as variáveis de ambiente (tabela acima).
+5. **Deploy**. Na primeira requisição à API, as migrações rodam sozinhas e o pixel do
+   galinheiro já nasce cadastrado (ID `1701449081574909`, Purchase só em aprovadas).
+   Se preferir rodar as migrações à mão: `DATABASE_URL=... npm run db:migrate`.
+6. Acesse `https://<seu-dominio>.vercel.app` e entre com a senha do painel.
+
+## 4. Configurar o webhook na Wiapy
+
+1. Na Wiapy: **Integrações → Webhook** (primeiro cartão da grade) → **Configurar Webhook**.
+2. **Nome da integração:** `Venda Ativa - Galinheiro`
+3. **Produtos:** marque somente `60 Projetos Prontos para Construir Galinheiro e Viveiro no Quintal`
+   (ou os produtos que quiser rastrear).
+4. **Url para enviar (post):** `https://<seu-dominio>.vercel.app/api/webhooks/wiapy`
+5. **Token para autenticação:** opcional — se preencher, use o **mesmo valor** de
+   `WIAPY_WEBHOOK_TOKEN` no Vercel (e/ou cadastre o token no webhook dentro do painel).
+6. **Eventos para enviar:** marque Pagamento pendente, Pagamento aprovado, Pagamento Estornado,
+   Chargeback e Cartão de Crédito Recusado (Carrinho Abandonado é opcional — o app registra,
+   mas não cria pedido).
+7. **Salvar**. A Wiapy valida a URL antes de salvar — se der "Não foi possível resolver o
+   endereço da URL", confira o domínio do deploy (o domínio `.vercel.app` precisa estar no ar).
+
+### Como o webhook funciona
+
+- A Wiapy envia `POST application/json` com `{ payment, subscription, customer, checkout, products, tracking }`
+  (documentação oficial: https://help.wiapy.com/pt-br/article/webhook-jtggmu/).
+- `payment.status`: `paid` → aprovada, `unpaid` → pendente, `refunded` → reembolsada,
+  `chargedback` → chargeback, `credit_card_declined` → só registra o evento (sem pedido).
+- Carrinho abandonado (`payment: null`) → só registra o evento.
+- Valores em **centavos**. `payment.id` é a chave de deduplicação (reenvios não duplicam o pedido).
+- O token (se configurado) chega no header `Authorization` com o valor cru, sem `Bearer`.
+- As UTMs e `fbc`/`fbp` do `tracking` são guardadas no pedido e enviadas à Conversions API
+  junto com o Purchase (quando há token da Meta).
+- O JSON bruto de cada evento fica guardado para inspeção (aba Eventos / Testes).
+
+> **Atenção:** as UTMs só chegam ao checkout se a página de vendas repassar os parâmetros da
+> URL. Use o **script de passagem de UTMs** na aba Integrações → Gerador de UTMs (cole no
+> `<head>` da página de vendas) ou gere os links com UTMs pelo gerador.
+
+## 5. Testar o endpoint
+
+Com o servidor local rodando (`npm run build:client && npm run dev`), os fixtures em
+`tests/fixtures/` reproduzem o formato oficial da Wiapy:
+
+```bash
+npm run test:webhook
+```
+
+O teste envia: pagamento aprovado (pix, R$ 27), reenvio do mesmo pagamento (deduplicação),
+pagamento pendente, carrinho abandonado e cartão recusado — e confere os pedidos e o resumo
+no painel. Com token configurado no servidor, rode com `TOKEN=<mesmo-token> npm run test:webhook`
+(verifica também o 401 com token errado).
+
+Teste manual com curl (contra o deploy):
+
+```bash
+curl -X POST https://<seu-dominio>.vercel.app/api/webhooks/wiapy \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: <token, se configurado>' \
+  -d @tests/fixtures/wiapy-paid.json
+# esperado: {"ok":true,"received":"Pagamento aprovado","orderId":1,"status":"aprovada"}
+```
+
+Depois confira em **Pedidos** (o pedido aparece) e em **Integrações → Testes**
+(último evento recebido + último Purchase enviado).
+
+## 6. Desenvolvimento local
+
+```bash
+npm install
+npm run build:client   # build do frontend (gera dist/)
+npm run dev            # http://localhost:3000 — API + painel, banco em memória (pg-mem)
+```
+
+- Login local: senha `admin123` (só no dev; em produção a senha é `DASHBOARD_PASSWORD`).
+- `npm run typecheck` — checa os tipos do cliente e do servidor.
+- `npm run db:generate` — regenera as migrações em `drizzle/` a partir do schema.
+- O banco local é em memória e some ao parar o servidor. Para testar com Postgres real,
+  rode com `DATABASE_URL=...` e sem `USE_PG_MEM` (o `getDb` usa o Postgres direto).
+
+## Limitações conhecidas (honestas)
+
+- **Regras de automação** são cadastradas e avaliadas, mas a **aplicação automática em contas
+  reais de anúncio** (pausar/ajustar orçamento na Meta, TikTok ou Kwai) depende da conexão
+  com a API de cada plataforma — ainda não implementada. Por enquanto, use a ação em massa
+  nas telas de plataforma para aplicar manualmente o que a regra indicar.
+- **Notificações** (e-mail/WhatsApp) guardam as preferências, mas o envio depende de um
+  serviço de notificação — ainda não implementado.
+- O **Purchase da Conversions API** só é enviado quando há token (`META_CAPI_TOKEN` ou o
+  token do pixel). Sem token, a venda é registrada e o painel mostra o motivo no evento.
+- A **importação de gastos das plataformas** é manual (formulário "Gasto manual") ou via
+  CSV de pedidos. A sincronização automática com Meta/TikTok/Kwai Ads depende das APIs
+  de cada plataforma e de OAuth — fora do escopo desta versão.
