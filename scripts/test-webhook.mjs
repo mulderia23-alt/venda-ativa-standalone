@@ -33,7 +33,9 @@ async function get(path, cookie) {
   return { status: res.status, json: await res.json().catch(() => null) };
 }
 
-const login = await post('/api/auth/login', { password: 'admin123' });
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'mulder.ia23@gmail.com';
+const ADMIN_PASSWORD = process.env.DASHBOARD_PASSWORD || 'admin123';
+const login = await post('/api/auth/login', { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 check('login no painel', login.status === 200, `HTTP ${login.status}`);
 const cookie = login.setCookie?.split(';')[0] || '';
 check('cookie de sessão recebido', cookie.length > 0);

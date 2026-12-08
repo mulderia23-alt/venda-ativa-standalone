@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as schema from './schema.js';
 import { eq } from 'drizzle-orm';
+import { hashPassword, adminEmail, dashboardPassword } from '../lib/auth.js';
 
 export type DB = NodePgDatabase<typeof schema>;
 
@@ -180,6 +181,30 @@ export async function seedIfEmpty(db: DB): Promise<void> {
       status: 'ativo',
       token: ''
     });
+  }
+  // Conta de acesso ao painel (uma única vez, só se não existir nenhum usuário).
+  // A senha inicial vem SEMPRE da env DASHBOARD_PASSWORD em runtime — nunca há
+  // senha fixa no código. Sem a env, o seed falha de forma visível nos logs e
+  // nenhuma conta é criada (o login passa a responder que a conta não existe).
+  const existingUsers = await db.select({ id: schema.users.id }).from(schema.users).limit(1);
+  if (existingUsers.length === 0) {
+    try {
+      const initialPassword = dashboardPassword();
+      if (!initialPassword) {
+        console.error(
+          '[venda-ativa] SEED ADMIN FALHOU: DASHBOARD_PASSWORD não configurada — nenhum usuário criado. Cadastre a variável no Vercel e faça novo deploy.'
+        );
+        return;
+      }
+      await db.insert(schema.users).values({
+        email: adminEmail(),
+        passwordHash: await hashPassword(initialPassword),
+        name: 'Marcos Leandro De Siqueira'
+      });
+      console.log(`[venda-ativa] conta inicial criada para ${adminEmail()}`);
+    } catch (e) {
+      console.error('[venda-ativa] SEED ADMIN FALHOU:', (e as Error).message);
+    }
   }
 }
 

@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import { fmtInt, fmtDateTime } from '../lib/format';
 import { Card, ErrorBox, Empty, Badge } from '../components/ui';
 
-export default function Eventos({ from, to }: { from: string; to: string }) {
+export default function Eventos({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.events>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -18,19 +18,19 @@ export default function Eventos({ from, to }: { from: string; to: string }) {
       })
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
-  }, [from, to]);
+  }, [from, to, refreshKey]);
 
   if (loading) return <p className="muted">Carregando…</p>;
   if (error) return <ErrorBox message={error} />;
-  if (!data) return <Empty>Sem dados.</Empty>;
+  if (!data) return <Empty>Sem dados no período. Ajuste o período no topo da tela ou confira se o pixel está instalado na página de vendas.</Empty>;
 
   const maxFunnel = Math.max(data.funnel.pageView, 1);
-  const funnelRows: Array<[string, number]> = [
-    ['PageView', data.funnel.pageView],
-    ['ViewContent', data.funnel.viewContent],
-    ['AddToCart', data.funnel.addToCart],
-    ['InitiateCheckout', data.funnel.initiateCheckout],
-    ['Purchase', data.funnel.purchase]
+  const funnelRows: Array<[string, string, number]> = [
+    ['Visualização da página', 'PageView', data.funnel.pageView],
+    ['Visualização do produto', 'ViewContent', data.funnel.viewContent],
+    ['Adicionou ao carrinho', 'AddToCart', data.funnel.addToCart],
+    ['Iniciou o checkout', 'InitiateCheckout', data.funnel.initiateCheckout],
+    ['Compra concluída', 'Purchase', data.funnel.purchase]
   ];
 
   return (
@@ -38,9 +38,11 @@ export default function Eventos({ from, to }: { from: string; to: string }) {
       <div className="grid grid-2">
         <Card title="Funil de eventos do pixel">
           <div className="funnel">
-            {funnelRows.map(([label, n]) => (
-              <div className="funnel-row" key={label}>
-                <span>{label}</span>
+            {funnelRows.map(([label, original, n]) => (
+              <div className="funnel-row" key={original}>
+                <span className="funnel-label">
+                  {label} <small>({original})</small>
+                </span>
                 <div className="funnel-bar">
                   <div className="funnel-fill" style={{ width: `${Math.max((n / maxFunnel) * 100, n > 0 ? 2 : 0)}%` }} />
                 </div>
@@ -66,7 +68,7 @@ export default function Eventos({ from, to }: { from: string; to: string }) {
 
       <Card title="Eventos recentes do pixel">
         {data.events.length === 0 ? (
-          <Empty>Nenhum evento no período.</Empty>
+          <Empty>Nenhum evento no período. Os eventos aparecem aqui quando alguém visita a página com o pixel instalado — ajuste o período no topo da tela se precisar ver mais dias.</Empty>
         ) : (
           <div className="table-wrap">
             <table>

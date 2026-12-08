@@ -43,7 +43,9 @@ no banco e, em venda aprovada, envia o evento **Purchase** para a **Meta Convers
 - **Frontend:** Vite + React 18 (SPA, tema escuro, marca V$)
 - **Backend:** Vercel Serverless Functions em `api/` (Node, sem framework)
 - **Banco:** Postgres (Neon free tier) via Drizzle ORM + migrações em `drizzle/`
-- **Auth:** senha via variável de ambiente, cookie de sessão httpOnly (HMAC)
+- **Auth:** conta por e-mail + senha na tabela `users` (senha só como hash scrypt),
+  cookie de sessão httpOnly (HMAC). A conta inicial nasce do seed com `ADMIN_EMAIL` +
+  `DASHBOARD_PASSWORD`; depois, a senha se troca em "Minha conta" no painel.
 - **Webhook:** `POST /api/webhooks/wiapy` (público, sem login)
 
 ## 1. Criar o banco (Neon, gratuito)
@@ -60,7 +62,8 @@ Copie `.env.example` para `.env.local` (dev) ou cadastre no Vercel
 | Variável | Obrigatória | Para quê |
 |---|---|---|
 | `DATABASE_URL` | sim | Connection string do Neon |
-| `DASHBOARD_PASSWORD` | sim | Senha de acesso ao painel |
+| `ADMIN_EMAIL` | sim | E-mail da conta de acesso ao painel (criada no seed inicial) |
+| `DASHBOARD_PASSWORD` | sim | Senha INICIAL da conta — usada uma única vez no seed; depois o acesso é só por e-mail + senha e a troca é feita em "Minha conta" no painel. Trocar a variável NÃO altera a senha de uma conta já criada |
 | `SESSION_SECRET` | não | Segredo do cookie de sessão (se vazio, usa a senha) |
 | `META_CAPI_TOKEN` | recomendado | Token da Conversions API — gere em Gerenciador de Eventos Meta → pixel → Configurações → Conversions API → Gerar token. Sem ele, o Purchase não é enviado ao Meta |
 | `META_TEST_EVENT_CODE` | não | Código de evento de teste da Meta (só para testes) |
@@ -77,10 +80,13 @@ Copie `.env.example` para `.env.local` (dev) ou cadastre no Vercel
 3. Framework Preset: **Vite** (detectado automaticamente). Build Command: `npm run build`.
    Output Directory: `dist`.
 4. Cadastre as variáveis de ambiente (tabela acima).
-5. **Deploy**. Na primeira requisição à API, as migrações rodam sozinhas e o pixel do
-   galinheiro já nasce cadastrado (ID `1701449081574909`, Purchase só em aprovadas).
+5. **Deploy**. Na primeira requisição à API, as migrações rodam sozinhas, o pixel do
+   galinheiro já nasce cadastrado (ID `1701449081574909`, Purchase só em aprovadas) e a
+   conta de acesso é criada a partir de `ADMIN_EMAIL` + `DASHBOARD_PASSWORD` (se a senha
+   não estiver configurada, o seed registra o erro nos logs e nenhuma conta é criada).
    Se preferir rodar as migrações à mão: `DATABASE_URL=... npm run db:migrate`.
-6. Acesse `https://<seu-dominio>.vercel.app` e entre com a senha do painel.
+6. Acesse `https://<seu-dominio>.vercel.app` e entre com o e-mail (`ADMIN_EMAIL`) e a senha
+   inicial (`DASHBOARD_PASSWORD`). Depois, troque a senha em **Minha conta** no painel.
 
 ## 4. Configurar o webhook na Wiapy
 
@@ -149,7 +155,8 @@ npm run build:client   # build do frontend (gera dist/)
 npm run dev            # http://localhost:3000 — API + painel, banco em memória (pg-mem)
 ```
 
-- Login local: senha `admin123` (só no dev; em produção a senha é `DASHBOARD_PASSWORD`).
+- Login local: e-mail `mulder.ia23@gmail.com` / senha `admin123` (só no dev; em produção
+  o e-mail é `ADMIN_EMAIL` e a senha inicial é `DASHBOARD_PASSWORD`).
 - `npm run typecheck` — checa os tipos do cliente e do servidor.
 - `npm run db:generate` — regenera as migrações em `drizzle/` a partir do schema.
 - O banco local é em memória e some ao parar o servidor. Para testar com Postgres real,

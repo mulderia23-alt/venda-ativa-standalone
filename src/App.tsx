@@ -75,12 +75,62 @@ const TITLES: Record<SectionId, string> = {
   avancado: 'Avançado'
 };
 
+// Uma frase por tela: o que ela mostra e para que serve.
+const SUBTITLES: Record<SectionId, string> = {
+  resumo: 'Visão geral do período: quanto entrou, quanto gastou e quanto lucrou.',
+  meta: 'Resultado dos anúncios no Facebook e Instagram, por campanha, conjunto e anúncio.',
+  tiktok: 'Resultado dos anúncios no TikTok, por campanha, conjunto e anúncio.',
+  kwai: 'Resultado dos anúncios no Kwai, por campanha, conjunto e anúncio.',
+  utms: 'De onde veio cada venda: compare campanhas e origens pelo código UTM.',
+  integracoes: 'Conecte o pixel, o webhook da Wiapy e o gerador de UTMs.',
+  regras: 'Ações automáticas quando uma métrica cruza o limite que você definiu.',
+  taxas: 'Impostos, taxas do gateway e custo do produto usados no faturamento líquido.',
+  despesas: 'Gastos fora dos anúncios — entram no cálculo do lucro.',
+  relatorios: 'Evolução dia a dia (ou hora a hora) e metas diárias de faturamento e lucro.',
+  pedidos: 'Todas as vendas do período, com origem, valor bruto e valor líquido.',
+  eventos: 'O que o pixel e o webhook registraram: funil, eventos e últimos recebimentos.',
+  notificacoes: 'Quando avisar sobre vendas e os horários dos relatórios diários.',
+  assinatura: 'Uso do seu painel — sem mensalidade.',
+  conta: 'Seus dados e como trocar a senha do painel.',
+  avancado: 'Painéis extras e informações técnicas deste deploy.'
+};
+
+const shiftISO = (days: number) => {
+  const d = new Date(Date.now() + days * 86400000);
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+};
+
+const PRESETS: Array<{ id: string; label: string; from: () => string; to: () => string }> = [
+  { id: 'hoje', label: 'Hoje', from: () => todayISO(), to: () => todayISO() },
+  { id: 'ontem', label: 'Ontem', from: () => shiftISO(-1), to: () => shiftISO(-1) },
+  { id: '7d', label: '7 dias', from: () => shiftISO(-6), to: () => todayISO() },
+  { id: '14d', label: '14 dias', from: () => shiftISO(-13), to: () => todayISO() },
+  { id: '30d', label: '30 dias', from: () => shiftISO(-29), to: () => todayISO() }
+];
+
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [section, setSection] = useState<SectionId>('resumo');
   const [from, setFrom] = useState(monthStartISO());
   const [to, setTo] = useState(todayISO());
+  const [preset, setPreset] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
   const [hasDemo, setHasDemo] = useState(false);
+  const [me, setMe] = useState<{ email: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!authed) return;
+    api
+      .me()
+      .then((r) => setMe(r.user))
+      .catch(() => undefined);
+  }, [authed]);
+
+  const applyPreset = (p: (typeof PRESETS)[number]) => {
+    setPreset(p.id);
+    setFrom(p.from());
+    setTo(p.to());
+  };
 
   useEffect(() => {
     api
@@ -111,7 +161,10 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">V$</span>
-          <span className="brand-name">Venda Ativa</span>
+          <span className="brand-text">
+            <span className="brand-name">Venda Ativa</span>
+            <span className="brand-sub">Meta · TikTok · Kwai</span>
+          </span>
         </div>
         {NAV.map((g) => (
           <div key={g.group}>
@@ -136,12 +189,29 @@ export default function App() {
 
       <main className="main">
         <div className="topbar">
-          <h2>{TITLES[section]}</h2>
-          <div className="period">
-            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="De" />
-            <span className="muted">até</span>
-            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Até" />
+          <div className="topbar-title">
+            <h2>{TITLES[section]}</h2>
+            <p className="topbar-sub">{SUBTITLES[section]}</p>
           </div>
+          <div className="preset-group" role="group" aria-label="Período rápido">
+            {PRESETS.map((p) => (
+              <button key={p.id} className={`preset-btn ${preset === p.id ? 'active' : ''}`} onClick={() => applyPreset(p)}>
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <div className="period">
+            <input type="date" value={from} onChange={(e) => { setPreset(''); setFrom(e.target.value); }} aria-label="De" />
+            <span className="muted">até</span>
+            <input type="date" value={to} onChange={(e) => { setPreset(''); setTo(e.target.value); }} aria-label="Até" />
+            <Btn variant="primary" onClick={() => setRefreshKey((k) => k + 1)}>
+              Atualizar
+            </Btn>
+          </div>
+          <button className="user-chip" onClick={() => setSection('conta')} title={me?.email ?? 'Minha conta'}>
+            <span className="user-avatar">{(me?.name?.trim()?.[0] || 'M').toUpperCase()}</span>
+            {me?.name || 'Marcos'}
+          </button>
         </div>
 
         {hasDemo && (
@@ -156,18 +226,18 @@ export default function App() {
           </div>
         )}
 
-        {section === 'resumo' && <Resumo from={from} to={to} />}
-        {section === 'meta' && <Plataforma platform="meta" from={from} to={to} />}
-        {section === 'tiktok' && <Plataforma platform="tiktok" from={from} to={to} />}
-        {section === 'kwai' && <Plataforma platform="kwai" from={from} to={to} />}
-        {section === 'utms' && <Utms from={from} to={to} />}
+        {section === 'resumo' && <Resumo from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'meta' && <Plataforma platform="meta" from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'tiktok' && <Plataforma platform="tiktok" from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'kwai' && <Plataforma platform="kwai" from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'utms' && <Utms from={from} to={to} refreshKey={refreshKey} />}
         {section === 'integracoes' && <Integracoes />}
         {section === 'regras' && <Regras />}
         {section === 'taxas' && <Taxas />}
-        {section === 'despesas' && <Despesas from={from} to={to} />}
-        {section === 'relatorios' && <Relatorios from={from} to={to} />}
-        {section === 'pedidos' && <Pedidos from={from} to={to} />}
-        {section === 'eventos' && <Eventos from={from} to={to} />}
+        {section === 'despesas' && <Despesas from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'relatorios' && <Relatorios from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'pedidos' && <Pedidos from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'eventos' && <Eventos from={from} to={to} refreshKey={refreshKey} />}
         {section === 'notificacoes' && <Notificacoes />}
         {section === 'assinatura' && <Assinatura />}
         {section === 'conta' && <Conta />}
@@ -178,6 +248,7 @@ export default function App() {
 }
 
 function Login({ onOk }: { onOk: () => void }) {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -188,7 +259,7 @@ function Login({ onOk }: { onOk: () => void }) {
     setBusy(true);
     setError('');
     try {
-      await api.login(password);
+      await api.login(email, password);
       onOk();
     } catch (err) {
       setError((err as Error).message);
@@ -200,7 +271,7 @@ function Login({ onOk }: { onOk: () => void }) {
   const seedDemo = async () => {
     setBusy(true);
     try {
-      await api.login(password);
+      await api.login(email, password);
       await api.seedDemo();
       setDemo(true);
       onOk();
@@ -216,24 +287,31 @@ function Login({ onOk }: { onOk: () => void }) {
       <form className="login-card" onSubmit={submit}>
         <div className="brand">
           <span className="brand-mark">V$</span>
-          <span className="brand-name">Venda Ativa</span>
+          <span className="brand-text">
+            <span className="brand-name">Venda Ativa</span>
+            <span className="brand-sub">Meta · TikTok · Kwai</span>
+          </span>
         </div>
         <h1>Entrar no painel</h1>
         <p className="muted">Rastreador próprio de vendas — Meta, TikTok e Kwai.</p>
         {error && <ErrorBox message={error} />}
         {demo && <p className="muted">Dados de demonstração semeados.</p>}
         <label className="field">
-          <span className="field-label">Senha do painel</span>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+          <span className="field-label">E-mail</span>
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus placeholder="seu@email.com" />
         </label>
-        <Btn variant="primary" type="submit" disabled={busy || !password}>
+        <label className="field">
+          <span className="field-label">Senha</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        <Btn variant="primary" type="submit" disabled={busy || !email || !password}>
           {busy ? 'Entrando…' : 'Entrar'}
         </Btn>
         <p className="muted" style={{ marginTop: 14 }}>
-          Primeira vez aqui? Entre com a senha e use o botão abaixo para ver o painel com dados de
-          exemplo (marcados como DEMONSTRAÇÃO, apagáveis com um clique).
+          Primeira vez aqui? Entre com seu e-mail e senha e use o botão abaixo para ver o painel
+          com dados de exemplo (marcados como DEMONSTRAÇÃO, apagáveis com um clique).
         </p>
-        <Btn variant="ghost" type="button" disabled={busy || !password} onClick={seedDemo}>
+        <Btn variant="ghost" type="button" disabled={busy || !email || !password} onClick={seedDemo}>
           Entrar e semear dados de demonstração
         </Btn>
       </form>

@@ -7,13 +7,13 @@ import * as schema from './db/schema.js';
 import { enrichOrder, summarize, clampFunnel, campaignMetrics as calcCampaignMetrics } from './lib/metrics.js';
 import {
   isAuthenticated,
-  dashboardPassword,
+  verifyPassword,
+  hashPassword,
   sessionCookieHeader,
   clearSessionCookieHeader
 } from './lib/auth.js';
 import { sendPurchaseToMeta, pixelSnippet } from './lib/capi.js';
 import { sendJson, sendError, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
-import crypto from 'node:crypto';
 
 type Handler = (db: DB, req: ReqLike, res: ResLike, params: Record<string, string>) => Promise<void>;
 
@@ -103,17 +103,23 @@ function matchPattern(pattern: RegExp, path: string): Record<string, string> | n
 }
 
 // --------------------------------------------------------------------- auth
-route('POST', '/auth/login', async (_db, req, res) => {
-  const body = (req.body ?? {}) as { password?: string };
-  const configured = dashboardPassword();
-  if (!configured) {
-    return sendError(res, 500, 'DASHBOARD_PASSWORD não configurada no servidor.');
+// Login por e-mail + senha, validados contra a tabela `users` (hash scrypt).
+// A conta inicial é criada no seed a partir de ADMIN_EMAIL + DASHBOARD_PASSWORD.
+route('POST', '/auth/login', async (db, req, res) => {
+  const body = (req.body ?? {}) as { email?: string; password?: string };
+  const email = String(body.email ?? '')
+    .toLowerCase()
+    .trim();
+  const password = String(body.password ?? '');
+  if (!email || !password) {
+    return sendError(res, 400, 'Informe e-mail e senha.');
   }
-  const given = String(body.password ?? '');
-  const ok =
-    given.length === configured.length &&
-    crypto.timingSafeEqual(Buffer.from(given), Buffer.from(configured));
-  if (!ok) return sendError(res, 401, 'Senha incorreta.');
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
+  if (!user) {
+    return sendError(res, 401, 'E-mail ou senha incorretos.');
+  }
+  const ok = await verifyPassword(password, user.passwordHash);
+  if (!ok) return sendError(res, 401, 'E-mail ou senha incorretos.');
   res.setHeader('Set-Cookie', sessionCookieHeader());
   return sendJson(res, 200, { ok: true });
 });
@@ -123,8 +129,43 @@ route('POST', '/auth/logout', async (_db, _req, res) => {
   return sendJson(res, 200, { ok: true });
 });
 
-route('GET', '/auth/me', async (_db, _req, res) => {
-  return sendJson(res, 200, { ok: true, authenticated: true });
+route('GET', '/auth/me', async (db, _req, res) => {
+  const [user] = await db.select().from(schema.users).orderBy(asc(schema.users.id)).limit(1);
+  return sendJson(res, 200, {
+    ok: true,
+    authenticated: true,
+    user: user ? { email: user.email, name: user.name } : null
+  });
+});
+
+// Troca de senha da conta logada (exige login; pede a senha atual).
+route('POST', '/auth/change-password', async (db, req, res) => {
+  const body = (req.body ?? {}) as {
+    currentPassword?: string;
+    newPassword?: string;
+    confirmPassword?: string;
+  };
+  const current = String(body.currentPassword ?? '');
+  const next = String(body.newPassword ?? '');
+  const confirm = String(body.confirmPassword ?? '');
+  if (!current || !next || !confirm) {
+    return sendError(res, 400, 'Preencha a senha atual, a nova senha e a confirmação.');
+  }
+  if (next.length < 8) {
+    return sendError(res, 400, 'A nova senha precisa ter pelo menos 8 caracteres.');
+  }
+  if (next !== confirm) {
+    return sendError(res, 400, 'A nova senha e a confirmação não são iguais.');
+  }
+  const [user] = await db.select().from(schema.users).orderBy(asc(schema.users.id)).limit(1);
+  if (!user) return sendError(res, 404, 'Conta não encontrada.');
+  const ok = await verifyPassword(current, user.passwordHash);
+  if (!ok) return sendError(res, 401, 'Senha atual incorreta.');
+  await db
+    .update(schema.users)
+    .set({ passwordHash: await hashPassword(next) })
+    .where(eq(schema.users.id, user.id));
+  return sendJson(res, 200, { ok: true });
 });
 
 route('GET', '/health', async (_db, _req, res) => {

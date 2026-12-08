@@ -8,6 +8,13 @@
       "when": 1796710598683,
       "tag": "0000_burly_logan",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796714278638,
+      "tag": "0001_fair_zaran",
+      "breakpoints": true
     }
   ]
 }

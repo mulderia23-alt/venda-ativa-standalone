@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import { fmtBRL, fmtInt, fmtRatio, toCSV, downloadText, todayISO } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Field } from '../components/ui';
 
-export default function Relatorios({ from, to }: { from: string; to: string }) {
+export default function Relatorios({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.report>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -23,7 +23,7 @@ export default function Relatorios({ from, to }: { from: string; to: string }) {
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
   };
-  useEffect(load, [from, to]);
+  useEffect(load, [from, to, refreshKey]);
 
   const exportCsv = () => {
     if (!data) return;
@@ -66,7 +66,7 @@ export default function Relatorios({ from, to }: { from: string; to: string }) {
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : !data || data.rows.length === 0 ? (
-          <Empty>Sem dados no período.</Empty>
+          <Empty>Sem dados no período. Ajuste o período no topo da tela ou cadastre vendas e gastos para ver a evolução aqui.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
@@ -112,7 +112,7 @@ export default function Relatorios({ from, to }: { from: string; to: string }) {
           <Btn variant="primary" onClick={addGoal}>Adicionar meta</Btn>
         </div>
         {goals.length === 0 ? (
-          <Empty>Nenhuma meta no período.</Empty>
+          <Empty>Nenhuma meta no período. Use o formulário acima para criar a primeira meta do dia (faturamento líquido ou lucro).</Empty>
         ) : (
           <div className="table-wrap">
             <table>

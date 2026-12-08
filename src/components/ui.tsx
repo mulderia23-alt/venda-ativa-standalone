@@ -18,10 +18,22 @@ export function Card({ title, subtitle, children, actions }: { title?: string; s
   );
 }
 
-export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'warn' }) {
+export function InfoTip({ tip }: { tip: string }) {
+  return (
+    <span className="info-tip" tabIndex={0} aria-label={tip}>
+      ⓘ
+      <span className="info-tip-bubble">{tip}</span>
+    </span>
+  );
+}
+
+export function Stat({ label, value, sub, tone, tip }: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'warn'; tip?: string }) {
   return (
     <div className={`stat ${tone ? 'tone-' + tone : ''}`}>
-      <span className="stat-label">{label}</span>
+      <span className="stat-label">
+        {label}
+        {tip && <InfoTip tip={tip} />}
+      </span>
       <strong className="stat-value">{value}</strong>
       {sub && <span className="stat-sub">{sub}</span>}
     </div>
@@ -51,7 +63,7 @@ export function Badge({ children, tone }: { children: ReactNode; tone?: 'good' |
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="empty">{children}</p>;
+  return <div className="empty-box">{children}</div>;
 }
 
 export function ErrorBox({ message, onClose }: { message: string; onClose?: () => void }) {

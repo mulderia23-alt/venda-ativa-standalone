@@ -45,7 +45,7 @@ export default function Avancado() {
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : dashboards.length === 0 ? (
-          <Empty>Nenhum dashboard.</Empty>
+          <Empty>Nenhum dashboard extra. Crie um novo painel no campo acima para separar os números por produto ou por operação.</Empty>
         ) : (
           <div className="table-wrap">
             <table>

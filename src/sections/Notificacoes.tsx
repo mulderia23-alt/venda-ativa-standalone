@@ -32,7 +32,7 @@ export default function Notificacoes() {
 
   if (loading) return <p className="muted">Carregando…</p>;
   if (error) return <ErrorBox message={error} />;
-  if (!data) return <Empty>Sem dados.</Empty>;
+  if (!data) return <Empty>Não foi possível carregar as preferências de notificação. Atualize a página ou confira a conexão com o banco.</Empty>;
 
   return (
     <Card title="Notificações" subtitle="Avisos de vendas e horários dos relatórios diários." actions={<Btn variant="primary" onClick={save}>Salvar</Btn>}>

@@ -232,6 +232,22 @@ export const profile = pgTable('profile', {
   plan: text('plan').notNull().default('Profissional')
 });
 
+// ------------------------------------------------------------ usuários (login)
+// Acesso ao painel por e-mail + senha. A senha NUNCA fica em texto claro:
+// só o hash scrypt (formato "scrypt:<salt-hex>:<hash-hex>").
+// A conta inicial é criada no seed a partir de ADMIN_EMAIL + DASHBOARD_PASSWORD.
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    email: text('email').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    name: text('name').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [uniqueIndex('users_email_unique').on(t.email)]
+);
+
 // ------------------------------------------------------------ eventos de pixel
 // Eventos do funil (PageView, ViewContent, AddToCart, InitiateCheckout, Purchase)
 // e contadores de ok/erro. O funil é calculado por contagem no período.

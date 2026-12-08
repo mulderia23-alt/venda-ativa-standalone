@@ -13,7 +13,7 @@ const GROUP_OPTIONS = [
   { value: 'sck', label: 'sck' }
 ];
 
-export default function Utms({ from, to }: { from: string; to: string }) {
+export default function Utms({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [groupBy, setGroupBy] = useState('utm_campaign');
   const [rows, setRows] = useState<Awaited<ReturnType<typeof api.utms>>['rows']>([]);
   const [error, setError] = useState('');
@@ -29,7 +29,7 @@ export default function Utms({ from, to }: { from: string; to: string }) {
       })
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
-  }, [groupBy, from, to]);
+  }, [groupBy, from, to, refreshKey]);
 
   const exportCsv = () => {
     downloadText(

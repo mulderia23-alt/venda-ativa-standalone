@@ -3,7 +3,7 @@ import { api, type Order } from '../lib/api';
 import { fmtBRL, fmtDate, fmtDateTime, STATUS_LABEL, PAYMENT_LABEL, todayISO, toCSV, downloadText } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm } from '../components/ui';
 
-export default function Pedidos({ from, to }: { from: string; to: string }) {
+export default function Pedidos({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -27,7 +27,7 @@ export default function Pedidos({ from, to }: { from: string; to: string }) {
       .finally(() => setLoading(false));
   };
 
-  useEffect(load, [from, to, status, product, q]);
+  useEffect(load, [from, to, status, product, q, refreshKey]);
 
   const remove = (o: Order) => {
     ask(`Excluir o pedido #${o.id} (${o.product}, ${fmtBRL(o.amountCents)})?`, async () => {

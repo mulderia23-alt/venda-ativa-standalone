@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import { fmtBRL, fmtPct, fmtRatio, fmtInt, fmtDate } from '../lib/format';
 import { Card, Stat, ErrorBox, Empty, Badge } from '../components/ui';
 
-export default function Resumo({ from, to }: { from: string; to: string }) {
+export default function Resumo({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.summary>> | null>(null);
   const [report, setReport] = useState<Awaited<ReturnType<typeof api.report>> | null>(null);
   const [error, setError] = useState('');
@@ -19,20 +19,20 @@ export default function Resumo({ from, to }: { from: string; to: string }) {
       })
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
-  }, [from, to]);
+  }, [from, to, refreshKey]);
 
   if (loading) return <p className="muted">Carregando…</p>;
   if (error) return <ErrorBox message={error} />;
-  if (!data) return <Empty>Sem dados no período.</Empty>;
+  if (!data) return <Empty>Sem dados no período. Ajuste o período no topo da tela ou aguarde a primeira venda chegar pelo webhook da Wiapy.</Empty>;
 
   const s = data.summary;
   const maxFunnel = Math.max(data.funnel.pageView, 1);
-  const funnelRows: Array<[string, number]> = [
-    ['PageView', data.funnel.pageView],
-    ['ViewContent', data.funnel.viewContent],
-    ['AddToCart', data.funnel.addToCart],
-    ['InitiateCheckout', data.funnel.initiateCheckout],
-    ['Purchase', data.funnel.purchase]
+  const funnelRows: Array<[string, string, number]> = [
+    ['Visualização da página', 'PageView', data.funnel.pageView],
+    ['Visualização do produto', 'ViewContent', data.funnel.viewContent],
+    ['Adicionou ao carrinho', 'AddToCart', data.funnel.addToCart],
+    ['Iniciou o checkout', 'InitiateCheckout', data.funnel.initiateCheckout],
+    ['Compra concluída', 'Purchase', data.funnel.purchase]
   ];
 
   const goalProgress = (g: { date: string; type: string; targetCents: number }) => {
@@ -45,24 +45,26 @@ export default function Resumo({ from, to }: { from: string; to: string }) {
   return (
     <div>
       <div className="stats">
-        <Stat label="Faturamento bruto" value={fmtBRL(s.grossCents)} />
-        <Stat label="Faturamento líquido" value={fmtBRL(s.netCents)} />
-        <Stat label="Lucro" value={fmtBRL(s.profitCents)} tone={s.profitCents >= 0 ? 'good' : 'bad'} />
-        <Stat label="Gastos" value={fmtBRL(s.spendCents)} />
-        <Stat label="ROAS" value={fmtRatio(s.roas)} />
-        <Stat label="ROI" value={fmtPct(s.roiPct)} />
-        <Stat label="Margem" value={fmtPct(s.marginPct)} />
-        <Stat label="CPA" value={fmtBRL(s.cpaCents)} />
-        <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total · aprovação ${fmtPct(s.approvalRatePct)}`} />
-        <Stat label="Vendas sem UTM" value={fmtInt(data.noUtmSales)} sub="sem atribuição" />
+        <Stat label="Faturamento bruto" value={fmtBRL(s.grossCents)} tip="Total das vendas aprovadas, já descontada a taxa do gateway. Bruto = Venda − taxa do gateway." />
+        <Stat label="Faturamento líquido" value={fmtBRL(s.netCents)} tip="O que sobra depois de tirar taxas, impostos e custo do produto. Líquido = Bruto − Taxas − Impostos − Custo do produto." />
+        <Stat label="Lucro" value={fmtBRL(s.profitCents)} tone={s.profitCents >= 0 ? 'good' : 'bad'} tip="O que sobrou de verdade no bolso. Lucro = Faturamento Líquido − Gastos com anúncios − Despesas adicionais." />
+        <Stat label="Gastos" value={fmtBRL(s.spendCents)} tip="Total investido em anúncios no período (Meta, TikTok e Kwai)." />
+        <Stat label="ROAS" value={fmtRatio(s.roas)} tip="Quantos reais voltam para cada R$ 1 investido em anúncios. ROAS = Faturamento Bruto / Gastos com anúncios. Acima de 1x, o anúncio se paga." />
+        <Stat label="ROI" value={fmtPct(s.roiPct)} tip="Retorno sobre o investimento. ROI = Faturamento Líquido / Gastos totais. Acima de 100%, houve lucro." />
+        <Stat label="Margem" value={fmtPct(s.marginPct)} tip="Quanto do faturamento líquido virou lucro. Margem = Lucro / Faturamento Líquido." />
+        <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="Custo médio para conseguir uma venda. CPA = Gastos com anúncios / Vendas aprovadas." />
+        <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total · aprovação ${fmtPct(s.approvalRatePct)}`} tip="Vendas com pagamento confirmado no período. O total inclui pendentes, reembolsadas e chargebacks." />
+        <Stat label="Vendas sem UTM" value={fmtInt(data.noUtmSales)} sub="sem atribuição" tip="Vendas aprovadas sem origem identificada — não deu para saber de qual anúncio vieram. Confira se o script de UTMs está na página de vendas." />
       </div>
 
       <div className="grid grid-2">
         <Card title="Funil de eventos">
           <div className="funnel">
-            {funnelRows.map(([label, n]) => (
-              <div className="funnel-row" key={label}>
-                <span>{label}</span>
+            {funnelRows.map(([label, original, n]) => (
+              <div className="funnel-row" key={original}>
+                <span className="funnel-label">
+                  {label} <small>({original})</small>
+                </span>
                 <div className="funnel-bar">
                   <div className="funnel-fill" style={{ width: `${Math.max((n / maxFunnel) * 100, n > 0 ? 2 : 0)}%` }} />
                 </div>
@@ -129,7 +131,7 @@ export default function Resumo({ from, to }: { from: string; to: string }) {
 }
 
 function MiniTable({ rows }: { rows: Array<{ name: string; sales: number; grossCents: number }> }) {
-  if (rows.length === 0) return <Empty>Nenhuma venda aprovada no período.</Empty>;
+  if (rows.length === 0) return <Empty>Nenhuma venda aprovada no período. Ajuste o período no topo da tela ou aguarde a primeira venda chegar pelo webhook da Wiapy.</Empty>;
   return (
     <div className="table-wrap">
       <table>

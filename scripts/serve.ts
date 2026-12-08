@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 process.env.USE_PG_MEM = '1';
+process.env.ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'mulder.ia23@gmail.com';
 process.env.DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || 'admin123';
 process.env.WIAPY_WEBHOOK_TOKEN = process.env.WIAPY_WEBHOOK_TOKEN || '';
 
@@ -103,5 +104,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(3000, () => {
   console.log('[venda-ativa] rodando em http://localhost:3000');
-  console.log('[venda-ativa] login local: senha admin123');
+  console.log(`[venda-ativa] login local: e-mail ${process.env.ADMIN_EMAIL}`);
 });

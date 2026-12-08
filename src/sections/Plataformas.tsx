@@ -13,7 +13,7 @@ type Level = (typeof LEVELS)[number]['id'];
 
 const PLATFORM_LABEL: Record<string, string> = { meta: 'Meta', tiktok: 'TikTok', kwai: 'Kwai' };
 
-export default function Plataforma({ platform, from, to }: { platform: string; from: string; to: string }) {
+export default function Plataforma({ platform, from, to, refreshKey }: { platform: string; from: string; to: string; refreshKey: number }) {
   const [level, setLevel] = useState<Level>('campaign');
   const [rows, setRows] = useState<PlatformRow[]>([]);
   const [error, setError] = useState('');
@@ -36,7 +36,7 @@ export default function Plataforma({ platform, from, to }: { platform: string; f
       .finally(() => setLoading(false));
   };
 
-  useEffect(load, [platform, level, from, to]);
+  useEffect(load, [platform, level, from, to, refreshKey]);
 
   const toggle = (id: number) => {
     const next = new Set(selected);
@@ -118,19 +118,19 @@ export default function Plataforma({ platform, from, to }: { platform: string; f
                   </th>
                   <th>Nome</th>
                   <th>Status</th>
-                  <th className="num">Gasto</th>
-                  <th className="num">Vendas</th>
-                  <th className="num">Faturamento</th>
-                  <th className="num">Lucro</th>
-                  <th className="num">ROAS</th>
-                  <th className="num">ROI</th>
-                  <th className="num">CPA</th>
-                  <th className="num">CPC</th>
-                  <th className="num">CTR</th>
-                  <th className="num">CPM</th>
-                  <th className="num">Impr.</th>
-                  <th className="num">Cliques</th>
-                  <th className="num">IC</th>
+                  <th className="num" title="Quanto você gastou com anúncios">Gasto</th>
+                  <th className="num" title="Vendas com pagamento confirmado">Vendas</th>
+                  <th className="num" title="Total das vendas aprovadas, já descontada a taxa do gateway">Faturamento</th>
+                  <th className="num" title="Lucro = Faturamento Líquido − Gastos − Despesas">Lucro</th>
+                  <th className="num" title="Quantos reais voltam por R$ 1 investido. ROAS = Faturamento Bruto / Gastos">ROAS</th>
+                  <th className="num" title="Retorno sobre o investimento. ROI = Faturamento Líquido / Gastos">ROI</th>
+                  <th className="num" title="Custo médio por venda. CPA = Gastos / Vendas aprovadas">CPA</th>
+                  <th className="num" title="Custo médio por clique. CPC = Gastos / Cliques">CPC</th>
+                  <th className="num" title="Taxa de cliques. CTR = Cliques / Impressões">CTR</th>
+                  <th className="num" title="Custo por mil impressões">CPM</th>
+                  <th className="num" title="Quantas vezes o anúncio foi exibido">Impr.</th>
+                  <th className="num" title="Quantos cliques o anúncio recebeu">Cliques</th>
+                  <th className="num" title="Quantas pessoas iniciaram o checkout">IC</th>
                 </tr>
               </thead>
               <tbody>

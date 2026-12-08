@@ -96,7 +96,7 @@ export default function Integracoes() {
 
   if (loading) return <p className="muted">Carregando…</p>;
   if (error) return <ErrorBox message={error} />;
-  if (!data) return <Empty>Sem dados.</Empty>;
+  if (!data) return <Empty>Não foi possível carregar as integrações. Atualize a página ou confira a conexão com o banco.</Empty>;
 
   return (
     <div>
@@ -172,7 +172,7 @@ export default function Integracoes() {
 
       <Card title="Pixels" subtitle="O token da Conversions API fica guardado no servidor e nunca é exibido. Prefira a variável de ambiente META_CAPI_TOKEN (veja o README)." actions={<Btn variant="primary" onClick={() => { setEditPixel(null); setShowPixel(true); }}>+ Pixel</Btn>}>
         {data.pixels.length === 0 ? (
-          <Empty>Nenhum pixel cadastrado.</Empty>
+          <Empty>Nenhum pixel cadastrado. Clique em “+ Pixel” para conectar o pixel da Meta e enviar o Purchase de cada venda aprovada.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
@@ -446,7 +446,7 @@ function Testes({ lastPurchase, lastWebhook }: { lastPurchase: { occurredAt: num
               {lastPurchase.detail} · {fmtDateTime(new Date(lastPurchase.occurredAt))}
             </p>
           ) : (
-            <Empty>Nenhum Purchase enviado ainda.</Empty>
+            <Empty>Nenhum Purchase enviado ainda. O primeiro é enviado quando uma venda for aprovada com o pixel e o token da Conversions API configurados.</Empty>
           )}
         </div>
       </div>

@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import { fmtBRL, fmtDate, todayISO } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Field, useConfirm, Badge } from '../components/ui';
 
-export default function Despesas({ from, to }: { from: string; to: string }) {
+export default function Despesas({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
   const [expenses, setExpenses] = useState<Array<{ id: number; name: string; amountCents: number; date: string; isDemo: boolean }>>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -23,7 +23,7 @@ export default function Despesas({ from, to }: { from: string; to: string }) {
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
   };
-  useEffect(load, [from, to]);
+  useEffect(load, [from, to, refreshKey]);
 
   const add = async () => {
     try {
@@ -52,7 +52,7 @@ export default function Despesas({ from, to }: { from: string; to: string }) {
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : expenses.length === 0 ? (
-          <Empty>Nenhuma despesa no período.</Empty>
+          <Empty>Nenhuma despesa no período. Cadastre a primeira despesa no formulário acima — ela entra no cálculo do lucro.</Empty>
         ) : (
           <div className="table-wrap">
             <table>

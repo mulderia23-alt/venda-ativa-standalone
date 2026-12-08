@@ -118,9 +118,12 @@ const del = <T,>(path: string, body?: unknown) =>
   req<T>(path, { method: 'DELETE', body: body ? JSON.stringify(body) : undefined });
 
 export const api = {
-  login: (password: string) => post<{ ok: boolean }>('/api/auth/login', { password }),
+  login: (email: string, password: string) => post<{ ok: boolean }>('/api/auth/login', { email, password }),
   logout: () => post('/api/auth/logout'),
-  me: () => get<{ ok: boolean }>('/api/auth/me'),
+  me: () =>
+    get<{ ok: boolean; authenticated: boolean; user: { email: string; name: string } | null }>('/api/auth/me'),
+  changePassword: (body: { currentPassword: string; newPassword: string; confirmPassword: string }) =>
+    post<{ ok: boolean }>('/api/auth/change-password', body),
   health: () => get<{ ok: boolean }>('/api/health'),
   summary: (from: string, to: string) =>
     get<{
