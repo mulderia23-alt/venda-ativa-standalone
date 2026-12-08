@@ -14,9 +14,9 @@ no banco e, em venda aprovada, envia o evento **Purchase** para a **Meta Convers
 | Seção | O que faz |
 |---|---|
 | Resumo | Faturamento bruto/líquido, lucro, ROAS, ROI, margem, CPA, funil, vendas por produto/fonte/pagamento, vendas sem UTM, metas diárias |
-| Meta / TikTok / Kwai | Contas, campanhas, conjuntos e anúncios; gasto manual, ações em massa (ativar/pausar/ajustar orçamento), métricas completas |
+| Meta / TikTok / Kwai | Contas, campanhas, conjuntos e anúncios; Meta sincroniza com o Gerenciador (token), gasto manual, ações em massa (ativar/pausar/ajustar orçamento), métricas completas |
 | UTMs | Gasto e cliques cruzados com vendas, agrupados por utm_campaign/medium/content/source/term/src/sck + exportar CSV |
-| Integrações | Contas de anúncio, webhooks (URL de recebimento + Copiar), pixels (snippet fbq + Copiar), gerador de UTMs + script de passagem, testes |
+| Integrações | Contas de anúncio, Meta Ads (conexão + sincronização), webhooks (URL de recebimento + Copiar), pixels (snippet fbq + Copiar), gerador de UTMs + script de passagem, testes |
 | Regras | Automação por métrica (ativar/pausar/ajustar orçamento) |
 | Taxas | Impostos, taxa por forma de pagamento, custo por produto |
 | Despesas | Despesas adicionais (entram no lucro) |
@@ -162,6 +162,52 @@ npm run dev            # http://localhost:3000 — API + painel, banco em memór
 - O banco local é em memória e some ao parar o servidor. Para testar com Postgres real,
   rode com `DATABASE_URL=...` e sem `USE_PG_MEM` (o `getDb` usa o Postgres direto).
 
+## Conectar o Meta Ads (Gerenciador de Anúncios)
+
+As campanhas ativadas no gerenciador aparecem na tela **Meta** na mesma estrutura
+(contas → campanhas → conjuntos → anúncios), com gasto, impressões e cliques por dia
+— como na UTMify. A conexão usa um **token de acesso** (usuário do sistema); o
+fluxo OAuth (login com Facebook) ainda não existe.
+
+### 1. Gerar o token (sem expiração)
+
+1. No **Gerenciador de Negócios** (business.facebook.com) → **Configurações do negócio
+   → Usuários → Usuários do sistema** → **Adicionar** (tipo: Administrador) e dê
+   acesso à conta de anúncios com a permissão **Gerenciar campanhas**.
+2. Ainda em Usuários do sistema, selecione o usuário → **Adicionar ativos** →
+   **Contas de anúncios** → marque a conta e a permissão **Gerenciar campanhas**.
+3. **Gerar novo token** para o usuário do sistema, com a permissão **`ads_read`**.
+   O token gerado assim **não expira**.
+4. Copie o token — ele só aparece uma vez.
+
+> O token dá leitura dos anúncios e das métricas. Ele fica guardado **só no seu
+> banco** (tabela `meta_connections`) e **nunca é exibido** no painel, em logs ou
+> em respostas da API. Não o coloque no código nem no repositório.
+
+### 2. Conectar no painel
+
+1. **Integrações → Meta Ads — Gerenciador de Anúncios**.
+2. Cole o **token** e o **ID da conta de anúncio** (ex.: `act_6931458613765` — pode
+   colar só os números).
+3. Clique em **Conectar** — o painel valida o token na Meta antes de salvar e
+   mostra o nome da conta. Se o token for inválido ou expirado, nada é salvo.
+4. Clique em **Sincronizar agora** (ou em **Atualizar** na tela Meta).
+
+### 3. O que a sincronização traz (e o que não traz)
+
+- **Estrutura:** conta, campanhas, conjuntos e anúncios, com status (ativo/pausado)
+  e orçamento diário/vitalício — da Graph API v21.0.
+- **Métricas diárias dos últimos 30 dias:** gasto, impressões e cliques, por dia e
+  por nível. As vendas continuam vindo do webhook da Wiapy e são cruzadas com o
+  gasto pelo nome da campanha (igual à `utm_campaign`).
+- **Não é tempo real:** a Meta não empurra mudanças. A sincronização busca os dados
+  quando você clica em **Sincronizar agora** ou **Atualizar** na tela Meta.
+- O gasto manual continua funcionando: um gasto manual da mesma campanha no mesmo
+  dia soma ao valor sincronizado (e a sincronização nunca apaga UTMs já preenchidas
+  nem toca em linhas de demonstração).
+- Se o token expirar ou for revogado (erro 190), a conexão é marcada como
+  **desconectada** e a sincronização avisa — gere um novo token e conecte novamente.
+
 ## Limitações conhecidas (honestas)
 
 - **Regras de automação** são cadastradas e avaliadas, mas a **aplicação automática em contas
@@ -171,7 +217,10 @@ npm run dev            # http://localhost:3000 — API + painel, banco em memór
 - **Notificações** (e-mail/WhatsApp) guardam as preferências, mas o envio depende de um
   serviço de notificação — ainda não implementado.
 - O **Purchase da Conversions API** só é enviado quando há token (`META_CAPI_TOKEN` ou o
-  token do pixel). Sem token, a venda é registrada e o painel mostra o motivo no evento.
-- A **importação de gastos das plataformas** é manual (formulário "Gasto manual") ou via
-  CSV de pedidos. A sincronização automática com Meta/TikTok/Kwai Ads depende das APIs
-  de cada plataforma e de OAuth — fora do escopo desta versão.
+  token do pixel). Sem token, o Purchase é registrado no funil como erro, com o motivo —
+  o funil nunca fica zerado por falta de token. Um mesmo pagamento nunca gera 2 Purchases
+  (deduplicação por `external_id`).
+- A **importação de gastos** do TikTok e do Kwai continua manual (formulário "Gasto manual").
+  A do **Meta** é automática via token (veja "Conectar o Meta Ads" acima); a conexão OAuth
+  (login com Facebook) ainda não existe, e a sincronização do TikTok/Kwai depende das APIs
+  de cada plataforma — fora do escopo desta versão.

@@ -14,6 +14,12 @@ import {
 } from './lib/auth.js';
 import { sendPurchaseToMeta, pixelSnippet } from './lib/capi.js';
 import { sendJson, sendError, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
+import {
+  MetaApiError,
+  normalizeAdAccountId,
+  realMetaClient,
+  syncMetaAds
+} from './lib/metaAds.js';
 
 type Handler = (db: DB, req: ReqLike, res: ResLike, params: Record<string, string>) => Promise<void>;
 
@@ -420,17 +426,50 @@ route('POST', '/orders/import', async (db, req, res) => {
 });
 
 // ------------------------------------------------- envio do Purchase à Meta
+// O funil do Resumo conta as linhas de pixelEvents: por isso TODO pedido
+// aprovado registra um Purchase aqui — mesmo sem pixel configurado, sem
+// token da Conversions API ou com falha no envio à Meta. O status/detail
+// dizem o que aconteceu ('ok' só quando a Meta confirmou o recebimento).
+// Deduplicação: a linha leva externalId = order.externalId e o insert usa
+// onConflictDoNothing no índice único (event_name, external_id) — reenvios
+// do webhook nunca contam 2 Purchases no funil.
+async function recordPurchase(
+  db: DB,
+  externalId: string,
+  status: 'ok' | 'erro',
+  detail: string
+): Promise<void> {
+  await db
+    .insert(schema.pixelEvents)
+    .values({
+      eventName: 'Purchase',
+      externalId,
+      occurredAt: new Date(),
+      status,
+      detail
+    })
+    .onConflictDoNothing();
+}
+
 export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inferSelect): Promise<void> {
+  const externalId = order.externalId || `order-${order.id}`;
   try {
     const pixels = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
     const pixel = pixels[0];
-    if (!pixel) return;
+    if (!pixel) {
+      await recordPurchase(db, externalId, 'erro', 'sem pixel configurado');
+      return;
+    }
     if (pixel.purchaseTrigger === 'aprovadas' && order.status !== 'aprovada') return;
     const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+    if (!token) {
+      await recordPurchase(db, externalId, 'erro', 'sem token da Conversions API');
+      return;
+    }
     const result = await sendPurchaseToMeta({
       pixelId: pixel.pixelId,
       accessToken: token,
-      eventId: order.externalId || `order-${order.id}`,
+      eventId: externalId,
       valueBrl: order.amountCents / 100,
       email: order.email || undefined,
       phone: order.customerPhone || undefined,
@@ -439,14 +478,21 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
       ip: order.ip || undefined,
       userAgent: order.userAgent || undefined
     });
-    await db.insert(schema.pixelEvents).values({
-      eventName: 'Purchase',
-      occurredAt: new Date(),
-      status: result.sent ? 'ok' : 'erro',
-      detail: result.sent ? 'Conversions API' : result.reason
-    });
+    await recordPurchase(
+      db,
+      externalId,
+      result.sent ? 'ok' : 'erro',
+      result.sent ? 'Conversions API' : result.reason
+    );
   } catch (e) {
     console.error('[venda-ativa] CAPI falhou:', (e as Error).message);
+    // Mesmo em erro inesperado, o funil não pode ficar zerado: registra o
+    // Purchase como erro (a dedução por external_id evita duplicar).
+    try {
+      await recordPurchase(db, externalId, 'erro', `erro interno: ${(e as Error).message}`);
+    } catch {
+      // sem banco, não há onde registrar
+    }
   }
 }
 // ------------------------------------------------------------- plataformas
@@ -552,15 +598,62 @@ route('POST', '/platform/spend', async (db, req, res) => {
     return sendError(res, 400, 'Informe o nome da campanha.');
   }
   const date = parseDate(typeof b.date === 'string' ? b.date : null, new Date());
+  const key = {
+    platform,
+    level,
+    accountName: String(b.accountName ?? ''),
+    campaignName: String(b.campaignName ?? ''),
+    adsetName: String(b.adsetName ?? ''),
+    adName: String(b.adName ?? '')
+  };
+  // Upsert pela chave do índice único: um segundo gasto manual da mesma
+  // campanha no mesmo dia soma ao anterior, em vez de duplicar a linha.
+  const [existing] = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(
+      and(
+        eq(schema.campaignMetrics.platform, key.platform),
+        eq(schema.campaignMetrics.level, key.level),
+        eq(schema.campaignMetrics.accountName, key.accountName),
+        eq(schema.campaignMetrics.campaignName, key.campaignName),
+        eq(schema.campaignMetrics.adsetName, key.adsetName),
+        eq(schema.campaignMetrics.adName, key.adName),
+        eq(schema.campaignMetrics.date, date)
+      )
+    )
+    .limit(1);
+  if (existing) {
+    if (existing.isDemo) {
+      return sendError(
+        res,
+        400,
+        'Já existe uma linha de demonstração para essa campanha e data. Apague os dados de demonstração para cadastrar o gasto.'
+      );
+    }
+    const [row] = await db
+      .update(schema.campaignMetrics)
+      .set({
+        status: String(b.status ?? existing.status),
+        spendCents: existing.spendCents + spend,
+        budgetCents: Number(b.budgetCents ?? existing.budgetCents),
+        impressions: existing.impressions + Number(b.impressions ?? 0),
+        clicks: existing.clicks + Number(b.clicks ?? 0),
+        initiateCheckout: existing.initiateCheckout + Number(b.initiateCheckout ?? 0)
+      })
+      .where(eq(schema.campaignMetrics.id, existing.id))
+      .returning();
+    return sendJson(res, 200, { ok: true, row });
+  }
   const [row] = await db
     .insert(schema.campaignMetrics)
     .values({
       platform,
       level,
-      accountName: String(b.accountName ?? ''),
-      campaignName: String(b.campaignName ?? ''),
-      adsetName: String(b.adsetName ?? ''),
-      adName: String(b.adName ?? ''),
+      accountName: key.accountName,
+      campaignName: key.campaignName,
+      adsetName: key.adsetName,
+      adName: key.adName,
       date,
       status: String(b.status ?? 'ativo'),
       spendCents: spend,
@@ -823,6 +916,140 @@ route('GET', '/pixels/:id/snippet', async (db, _req, res, params) => {
   const [row] = await db.select().from(schema.pixels).where(eq(schema.pixels.id, Number(params.id))).limit(1);
   if (!row) return sendError(res, 404, 'Pixel não encontrado.');
   return sendJson(res, 200, { ok: true, snippet: pixelSnippet(row.pixelId, row.checkoutEvent) });
+});
+
+// ------------------------------------------------- Meta Ads (Gerenciador)
+// Conexão por token com a Marketing API (Graph API v21.0). O token NUNCA
+// aparece em resposta, log ou erro — só o flag accessTokenSet.
+function publicMetaConnection(c: typeof schema.metaConnections.$inferSelect) {
+  const { accessToken, ...rest } = c;
+  void accessToken;
+  return { ...rest, accessTokenSet: c.accessToken.length > 0 };
+}
+
+route('GET', '/meta/connection', async (db, _req, res) => {
+  const [conn] = await db
+    .select()
+    .from(schema.metaConnections)
+    .where(eq(schema.metaConnections.platform, 'meta'))
+    .limit(1);
+  return sendJson(res, 200, { ok: true, connection: conn ? publicMetaConnection(conn) : null });
+});
+
+route('POST', '/meta/connection', async (db, req, res) => {
+  const b = (req.body ?? {}) as { accessToken?: string; adAccountId?: string };
+  const token = String(b.accessToken ?? '').trim();
+  if (!token) return sendError(res, 400, 'Informe o token de acesso da Meta.');
+  let adAccountId: string;
+  try {
+    adAccountId = normalizeAdAccountId(String(b.adAccountId ?? ''));
+  } catch {
+    return sendError(res, 400, 'Informe o ID da conta de anúncio (ex.: act_6931458613765).');
+  }
+  // Valida o token na Meta ANTES de salvar qualquer coisa.
+  let accountName: string;
+  try {
+    const test = await realMetaClient.testConnection(token, adAccountId);
+    accountName = test.accountName;
+  } catch (e) {
+    return sendError(res, 400, (e as Error).message);
+  }
+  const [existing] = await db
+    .select()
+    .from(schema.metaConnections)
+    .where(eq(schema.metaConnections.platform, 'meta'))
+    .limit(1);
+  let conn: typeof schema.metaConnections.$inferSelect;
+  if (existing) {
+    [conn] = await db
+      .update(schema.metaConnections)
+      .set({ adAccountId, accessToken: token, accountName, status: 'conectada', lastSyncAt: null })
+      .where(eq(schema.metaConnections.id, existing.id))
+      .returning();
+  } else {
+    [conn] = await db
+      .insert(schema.metaConnections)
+      .values({ platform: 'meta', adAccountId, accessToken: token, accountName, status: 'conectada' })
+      .returning();
+  }
+  // Espelha a conta na lista manual de contas de anúncios (Integrações).
+  const [acc] = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(
+      and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, adAccountId))
+    )
+    .limit(1);
+  if (acc) {
+    await db
+      .update(schema.adAccounts)
+      .set({ name: accountName, status: 'conectada' })
+      .where(eq(schema.adAccounts.id, acc.id));
+  } else {
+    await db
+      .insert(schema.adAccounts)
+      .values({ platform: 'meta', name: accountName, accountId: adAccountId, status: 'conectada' });
+  }
+  return sendJson(res, 200, { ok: true, connection: publicMetaConnection(conn) });
+});
+
+route('POST', '/meta/connection/test', async (db, _req, res) => {
+  const [conn] = await db
+    .select()
+    .from(schema.metaConnections)
+    .where(eq(schema.metaConnections.platform, 'meta'))
+    .limit(1);
+  if (!conn || !conn.accessToken) {
+    return sendError(res, 400, 'Nenhuma conexão com o Meta Ads salva. Conecte primeiro.');
+  }
+  try {
+    const test = await realMetaClient.testConnection(conn.accessToken, conn.adAccountId);
+    await db
+      .update(schema.metaConnections)
+      .set({ status: 'conectada', accountName: test.accountName })
+      .where(eq(schema.metaConnections.id, conn.id));
+    return sendJson(res, 200, { ok: true, accountName: test.accountName, accountStatus: test.accountStatus });
+  } catch (e) {
+    if (e instanceof MetaApiError && e.code === 190) {
+      await db
+        .update(schema.metaConnections)
+        .set({ status: 'desconectada' })
+        .where(eq(schema.metaConnections.id, conn.id));
+    }
+    return sendError(res, 400, (e as Error).message);
+  }
+});
+
+route('POST', '/meta/sync', async (db, req, res) => {
+  const b = (req.body ?? {}) as { from?: string; to?: string };
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if ((b.from && !dateRe.test(b.from)) || (b.to && !dateRe.test(b.to))) {
+    return sendError(res, 400, 'Datas inválidas — use o formato AAAA-MM-DD.');
+  }
+  try {
+    const result = await syncMetaAds(db, { from: b.from, to: b.to });
+    return sendJson(res, 200, { ok: true, ...result });
+  } catch (e) {
+    return sendError(res, 400, (e as Error).message);
+  }
+});
+
+route('DELETE', '/meta/connection', async (db, _req, res) => {
+  const [conn] = await db
+    .select()
+    .from(schema.metaConnections)
+    .where(eq(schema.metaConnections.platform, 'meta'))
+    .limit(1);
+  if (conn) {
+    await db.delete(schema.metaConnections).where(eq(schema.metaConnections.id, conn.id));
+    await db
+      .update(schema.adAccounts)
+      .set({ status: 'desconectada' })
+      .where(
+        and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, conn.adAccountId))
+      );
+  }
+  return sendJson(res, 200, { ok: true });
 });
 
 // ------------------------------------------------------------------- regras

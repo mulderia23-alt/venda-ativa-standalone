@@ -117,6 +117,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [hasDemo, setHasDemo] = useState(false);
   const [me, setMe] = useState<{ email: string; name: string } | null>(null);
+  const [syncMsg, setSyncMsg] = useState('');
+  const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     if (!authed) return;
@@ -151,6 +153,26 @@ export default function App() {
     await api.clearDemo();
     setHasDemo(false);
     location.reload();
+  };
+
+  // Atualizar: na tela Meta, sincroniza as campanhas com o Gerenciador antes
+  // de recarregar; nas demais telas, só recarrega os dados.
+  const refresh = async () => {
+    if (section === 'meta') {
+      setSyncing(true);
+      setSyncMsg('');
+      try {
+        const r = await api.syncMeta();
+        setSyncMsg(
+          `Meta sincronizado agora: ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios — ${r.inserted} linhas novas, ${r.updated} atualizadas.`
+        );
+      } catch (e) {
+        setSyncMsg(`Sincronização do Meta falhou: ${(e as Error).message}`);
+      } finally {
+        setSyncing(false);
+      }
+    }
+    setRefreshKey((k) => k + 1);
   };
 
   if (authed === null) return <p className="muted" style={{ padding: 24 }}>Carregando…</p>;
@@ -204,8 +226,8 @@ export default function App() {
             <input type="date" value={from} onChange={(e) => { setPreset(''); setFrom(e.target.value); }} aria-label="De" />
             <span className="muted">até</span>
             <input type="date" value={to} onChange={(e) => { setPreset(''); setTo(e.target.value); }} aria-label="Até" />
-            <Btn variant="primary" onClick={() => setRefreshKey((k) => k + 1)}>
-              Atualizar
+            <Btn variant="primary" disabled={syncing} onClick={refresh}>
+              {syncing ? 'Sincronizando…' : 'Atualizar'}
             </Btn>
           </div>
           <button className="user-chip" onClick={() => setSection('conta')} title={me?.email ?? 'Minha conta'}>
@@ -213,6 +235,12 @@ export default function App() {
             {me?.name || 'Marcos'}
           </button>
         </div>
+
+        {syncMsg && (
+          <p className="muted" style={{ margin: '12px 24px 0' }}>
+            {syncMsg}
+          </p>
+        )}
 
         {hasDemo && (
           <div className="demo-banner">

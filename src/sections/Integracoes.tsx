@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type Pixel, type Webhook } from '../lib/api';
+import { api, type MetaConnection, type Pixel, type Webhook } from '../lib/api';
 import { fmtDateTime, buildUtmUrl } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm } from '../components/ui';
 
@@ -202,6 +202,8 @@ export default function Integracoes() {
         )}
       </Card>
 
+      <MetaAdsCard />
+
       <UtmGenerator />
       <Testes lastPurchase={data.lastPurchase} lastWebhook={data.lastWebhook} />
 
@@ -225,6 +227,177 @@ export default function Integracoes() {
         </Modal>
       )}
     </div>
+  );
+}
+
+function MetaAdsCard() {
+  const [conn, setConn] = useState<MetaConnection | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [token, setToken] = useState('');
+  const [adAccountId, setAdAccountId] = useState('');
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { ask, node: confirmNode } = useConfirm();
+
+  const load = async () => {
+    try {
+      const r = await api.metaConnection();
+      setConn(r.connection);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoaded(true);
+    }
+  };
+  useEffect(() => {
+    load();
+  }, []);
+
+  const connect = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      const r = await api.saveMetaConnection({ accessToken: token, adAccountId });
+      setConn(r.connection);
+      setToken('');
+      setInfo(`Conectado à conta ${r.connection.accountName}. Clique em "Sincronizar agora" para trazer as campanhas.`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      const r = await api.testMetaConnection();
+      setInfo(`Conexão OK — conta ${r.accountName}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sync = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      const r = await api.syncMeta();
+      setInfo(
+        `Sincronizado: ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios em ${r.days} dias — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.skippedDemo ? `, ${r.skippedDemo} puladas (demonstração)` : ''}.`
+      );
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = () => {
+    ask('Desconectar o Meta Ads? As campanhas já sincronizadas continuam no painel.', async () => {
+      try {
+        await api.deleteMetaConnection();
+        setConn(null);
+        setInfo('');
+        setError('');
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    });
+  };
+
+  return (
+    <Card
+      title="Meta Ads — Gerenciador de Anúncios"
+      subtitle="As campanhas ativadas no gerenciador aparecem na tela Meta, com gasto e métricas por dia — na mesma estrutura (contas, campanhas, conjuntos, anúncios)."
+    >
+      {confirmNode}
+      {error && <ErrorBox message={error} />}
+      {info && <p className="muted">{info}</p>}
+      {!loaded ? (
+        <p className="muted">Carregando…</p>
+      ) : !conn ? (
+        <>
+          <p className="muted">
+            Conecte com o token de acesso (usuário do sistema, sem expiração). O token fica
+            guardado no seu banco e nunca é exibido.
+          </p>
+          <div className="form-grid">
+            <Field
+              label="Token de acesso (usuário do sistema)"
+              hint="Gere no Gerenciador de Negócios com permissão ads_read na conta. Nunca é exibido depois de salvo."
+            >
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Cole o token aqui"
+              />
+            </Field>
+            <Field
+              label="ID da conta de anúncio"
+              hint="Ex.: act_6931458613765 — pode colar só os números."
+            >
+              <input
+                value={adAccountId}
+                onChange={(e) => setAdAccountId(e.target.value)}
+                placeholder="act_..."
+              />
+            </Field>
+          </div>
+          <div className="row-end">
+            <Btn variant="primary" disabled={busy || !token || !adAccountId} onClick={connect}>
+              {busy ? 'Conectando…' : 'Conectar'}
+            </Btn>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="grid grid-2">
+            <div>
+              <p className="muted">Conta</p>
+              <p>
+                <strong>{conn.accountName}</strong>{' '}
+                <span className="mono">{conn.adAccountId}</span>
+              </p>
+              <p>
+                <Badge tone={conn.status === 'conectada' ? 'good' : 'bad'}>{conn.status}</Badge>{' '}
+                <Badge tone={conn.accessTokenSet ? 'good' : 'muted'}>
+                  {conn.accessTokenSet ? 'Token configurado (oculto)' : 'Sem token'}
+                </Badge>
+              </p>
+            </div>
+            <div>
+              <p className="muted">Última sincronização</p>
+              <p>{conn.lastSyncAt ? fmtDateTime(conn.lastSyncAt) : 'Nunca sincronizado'}</p>
+            </div>
+          </div>
+          <div className="row">
+            <Btn variant="primary" disabled={busy} onClick={sync}>
+              {busy ? 'Sincronizando…' : 'Sincronizar agora'}
+            </Btn>
+            <Btn disabled={busy} onClick={test}>
+              Testar conexão
+            </Btn>
+            <Btn variant="danger" disabled={busy} onClick={disconnect}>
+              Desconectar
+            </Btn>
+          </div>
+          <p className="muted">
+            A sincronização traz os últimos 30 dias. Não é tempo real: clique em Sincronizar
+            (ou em Atualizar na tela Meta) para buscar os dados novos.
+          </p>
+        </>
+      )}
+    </Card>
   );
 }
 

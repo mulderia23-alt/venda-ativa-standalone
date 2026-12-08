@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
+    "test:meta": "tsx tests/test-meta-ads.ts",
     "test:webhook": "node scripts/test-webhook.mjs"
   },
   "dependencies": {

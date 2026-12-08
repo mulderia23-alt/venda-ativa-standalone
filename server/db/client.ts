@@ -43,6 +43,15 @@ export async function getDb(): Promise<DB> {
   if (!migrated) {
     migrated = true;
     try {
+      // Antes da migração: mescla duplicatas de campaign_metrics (mesma
+      // plataforma/nível/nomes/data), para o índice único da 0002 não falhar
+      // em bancos que já tenham duplicatas de gasto manual. Em banco novo a
+      // tabela ainda não existe — o erro é esperado e ignorado.
+      await dedupeCampaignMetrics(db);
+    } catch (e) {
+      console.error('[venda-ativa] dedupe ignorado:', (e as Error).message);
+    }
+    try {
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
     } catch (e) {
       // Se a pasta de migrações não existir (ex.: deploy manual), segue — o erro
@@ -52,6 +61,56 @@ export async function getDb(): Promise<DB> {
     await seedIfEmpty(db);
   }
   return db;
+}
+
+// Mescla linhas duplicadas de campaign_metrics (mesma plataforma/nível/
+// nomes/data — ex.: dois gastos manuais da mesma campanha no mesmo dia):
+// soma os valores na linha sobrevivente e apaga as demais, para o índice
+// único da migração 0002 não falhar. Feito em TypeScript (e não em SQL)
+// porque o banco de dev (pg-mem) não resolve subconsultas correlacionadas
+// em UPDATE/DELETE. A sobrevivente é a linha real mais antiga (ou a demo
+// mais antiga, se o grupo só tiver demos) — um gasto real nunca é absorvido
+// por uma demo. Retorna quantas linhas foram removidas.
+export async function dedupeCampaignMetrics(db: DB): Promise<number> {
+  const rows = await db.select().from(schema.campaignMetrics);
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const key = [
+      r.platform,
+      r.level,
+      r.accountName,
+      r.campaignName,
+      r.adsetName,
+      r.adName,
+      new Date(r.date).getTime()
+    ].join('|');
+    const g = groups.get(key) ?? [];
+    g.push(r);
+    groups.set(key, g);
+  }
+  let removed = 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort((a, b) => a.id - b.id);
+    const survivor = sorted.find((r) => !r.isDemo) ?? sorted[0];
+    const others = sorted.filter((r) => r.id !== survivor.id);
+    const sum = (f: 'spendCents' | 'impressions' | 'clicks' | 'initiateCheckout') =>
+      group.reduce((acc, r) => acc + (r[f] ?? 0), 0);
+    await db
+      .update(schema.campaignMetrics)
+      .set({
+        spendCents: sum('spendCents'),
+        impressions: sum('impressions'),
+        clicks: sum('clicks'),
+        initiateCheckout: sum('initiateCheckout')
+      })
+      .where(eq(schema.campaignMetrics.id, survivor.id));
+    for (const r of others) {
+      await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, r.id));
+    }
+    removed += others.length;
+  }
+  return removed;
 }
 
 async function initPgMem(): Promise<DB> {

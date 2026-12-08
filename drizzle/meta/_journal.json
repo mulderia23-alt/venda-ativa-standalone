@@ -15,6 +15,13 @@
       "when": 1796714278638,
       "tag": "0001_fair_zaran",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796753709959,
+      "tag": "0002_brief_logan",
+      "breakpoints": true
     }
   ]
 }

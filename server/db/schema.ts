@@ -84,7 +84,41 @@ export const campaignMetrics = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
   },
-  (t) => [index('campaign_metrics_platform_date_idx').on(t.platform, t.date)]
+  (t) => [
+    index('campaign_metrics_platform_date_idx').on(t.platform, t.date),
+    // Chave do upsert da sincronização (Meta Ads e gasto manual): uma linha por
+    // plataforma/nível/nomes/dia. Linhas de demonstração (is_demo) não entram
+    // no upsert — ver server/lib/metaAds.ts.
+    uniqueIndex('campaign_metrics_upsert_unique').on(
+      t.platform,
+      t.level,
+      t.accountName,
+      t.campaignName,
+      t.adsetName,
+      t.adName,
+      t.date
+    )
+  ]
+);
+
+// ------------------------------------------- conexão Meta Ads (Graph API)
+// Token de acesso ao Gerenciador de Anúncios, guardado só no banco do usuário.
+// Nunca é devolvido pela API — só um flag "accessTokenSet" (ver publicMetaConnection).
+// O OAuth (login com Facebook) pode substituir este token no futuro; a tabela
+// já separa a credencial por conta de anúncio para isso.
+export const metaConnections = pgTable(
+  'meta_connections',
+  {
+    id: serial('id').primaryKey(),
+    platform: text('platform').notNull().default('meta'),
+    adAccountId: text('ad_account_id').notNull(), // ex.: act_6931458613765
+    accessToken: text('access_token').notNull().default(''),
+    accountName: text('account_name').notNull().default(''),
+    status: text('status').notNull().default('conectada'), // conectada | desconectada
+    lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [uniqueIndex('meta_connections_account_unique').on(t.platform, t.adAccountId)]
 );
 
 // ----------------------------------------------------------- contas de anúncio
@@ -256,10 +290,17 @@ export const pixelEvents = pgTable(
   {
     id: serial('id').primaryKey(),
     eventName: text('event_name').notNull(), // PageView | ViewContent | AddToCart | InitiateCheckout | Purchase
+    // Id do pagamento (orders.external_id) — só para Purchase. Com o índice
+    // único abaixo, um mesmo pagamento nunca gera 2 Purchases no funil,
+    // mesmo com reenvios do webhook (insert com onConflictDoNothing).
+    externalId: text('external_id'),
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
     status: text('status').notNull().default('ok'), // ok | erro
     detail: text('detail').notNull().default(''),
     isDemo: boolean('is_demo').notNull().default(false)
   },
-  (t) => [index('pixel_events_occurred_idx').on(t.occurredAt)]
+  (t) => [
+    index('pixel_events_occurred_idx').on(t.occurredAt),
+    uniqueIndex('pixel_events_name_external_unique').on(t.eventName, t.externalId)
+  ]
 );

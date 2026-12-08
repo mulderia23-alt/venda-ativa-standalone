@@ -87,6 +87,29 @@ export interface Pixel {
   accessTokenSet: boolean;
 }
 
+export interface MetaConnection {
+  id: number;
+  platform: string;
+  adAccountId: string;
+  accountName: string;
+  status: string;
+  lastSyncAt: string | null;
+  createdAt: string;
+  accessTokenSet: boolean;
+}
+
+export interface MetaSyncResult {
+  ok: boolean;
+  account: string;
+  campaigns: number;
+  adsets: number;
+  ads: number;
+  days: number;
+  inserted: number;
+  updated: number;
+  skippedDemo: number;
+}
+
 export interface Webhook {
   id: number;
   platform: string;
@@ -171,6 +194,15 @@ export const api = {
   savePixel: (body: Record<string, unknown>) => post('/api/pixels', body),
   deletePixel: (id: number) => del(`/api/pixels/${id}`),
   pixelSnippet: (id: number) => get<{ ok: boolean; snippet: string }>(`/api/pixels/${id}/snippet`),
+  metaConnection: () =>
+    get<{ ok: boolean; connection: MetaConnection | null }>('/api/meta/connection'),
+  saveMetaConnection: (body: { accessToken: string; adAccountId: string }) =>
+    post<{ ok: boolean; connection: MetaConnection }>('/api/meta/connection', body),
+  testMetaConnection: () =>
+    post<{ ok: boolean; accountName: string; accountStatus: string }>('/api/meta/connection/test'),
+  syncMeta: (body: { from?: string; to?: string } = {}) =>
+    post<MetaSyncResult>('/api/meta/sync', body),
+  deleteMetaConnection: () => del('/api/meta/connection'),
   rules: () => get<{ ok: boolean; rules: Array<Record<string, unknown>> }>('/api/rules'),
   saveRule: (body: Record<string, unknown>) => post('/api/rules', body),
   deleteRule: (id: number) => del(`/api/rules/${id}`),

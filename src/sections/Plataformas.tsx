@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type PlatformRow } from '../lib/api';
-import { fmtBRL, fmtInt, fmtPct, fmtRatio, todayISO } from '../lib/format';
+import { fmtBRL, fmtDateTime, fmtInt, fmtPct, fmtRatio, todayISO } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, useConfirm, Badge } from '../components/ui';
 
 const LEVELS = [
@@ -21,6 +21,7 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [showSpend, setShowSpend] = useState(false);
   const [bulkValue, setBulkValue] = useState('');
+  const [lastSync, setLastSync] = useState<string | null>(null);
   const { ask, node: confirmNode } = useConfirm();
 
   const load = () => {
@@ -37,6 +38,18 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
   };
 
   useEffect(load, [platform, level, from, to, refreshKey]);
+
+  // Última sincronização com o Gerenciador (só Meta tem conexão com a API).
+  useEffect(() => {
+    if (platform !== 'meta') {
+      setLastSync(null);
+      return;
+    }
+    api
+      .metaConnection()
+      .then((r) => setLastSync(r.connection?.lastSyncAt ?? null))
+      .catch(() => undefined);
+  }, [platform, refreshKey]);
 
   const toggle = (id: number) => {
     const next = new Set(selected);
@@ -85,6 +98,13 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
         }
       >
         <Tabs tabs={LEVELS.map((l) => ({ id: l.id, label: l.label }))} value={level} onChange={(v) => setLevel(v as Level)} />
+        {platform === 'meta' && (
+          <p className="muted" style={{ marginTop: 8 }}>
+            {lastSync
+              ? `Última sincronização com o Gerenciador: ${fmtDateTime(lastSync)}`
+              : 'Nunca sincronizado — conecte o Meta Ads em Integrações para trazer as campanhas do gerenciador.'}
+          </p>
+        )}
         {selected.size > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
             <span className="muted">{selected.size} selecionada(s)</span>
