@@ -52,6 +52,11 @@ export interface Order {
 
 export interface PlatformRow {
   id: number;
+  level?: string;
+  metaId?: string;
+  metaAccountId?: string;
+  effectiveStatus?: string;
+  budgetCents?: number;
   accountName: string;
   campaignName: string;
   adsetName: string;
@@ -87,6 +92,15 @@ export interface Pixel {
   accessTokenSet: boolean;
 }
 
+export interface MetaAdAccount {
+  id: number;
+  accountId: string;
+  name: string;
+  metaStatus: string; // "Ativa", "Desabilitada", ... (status na Meta)
+  enabled: boolean; // interruptor: só as ligadas entram no sync
+  status: string; // status no painel (conectada/desconectada)
+}
+
 export interface MetaConnection {
   id: number;
   platform: string;
@@ -96,11 +110,23 @@ export interface MetaConnection {
   lastSyncAt: string | null;
   createdAt: string;
   accessTokenSet: boolean;
+  // Perfil do Facebook (OAuth) — vazio no fluxo manual.
+  authType: string; // oauth | manual
+  profileName: string;
+  facebookUserId: string;
+  // Validade do token (null = sem expiração conhecida, ex.: token manual).
+  expiresAt: string | null;
+  tokenExpired: boolean;
+  tokenExpiringSoon: boolean;
+  accounts: MetaAdAccount[];
 }
 
 export interface MetaSyncResult {
   ok: boolean;
+  skipped?: boolean;
+  reason?: string;
   account: string;
+  accounts: number;
   campaigns: number;
   adsets: number;
   ads: number;
@@ -108,6 +134,19 @@ export interface MetaSyncResult {
   inserted: number;
   updated: number;
   skippedDemo: number;
+  errors: string[];
+}
+
+export interface MetaFunnel {
+  clicks: number;
+  pageView: number;
+  initiateCheckout: number;
+  ordersCreated: number;
+  ordersApproved: number;
+  pctPageView: number | null;
+  pctInitiateCheckout: number | null;
+  pctOrdersCreated: number | null;
+  pctOrdersApproved: number | null;
 }
 
 export interface Webhook {
@@ -158,6 +197,13 @@ export const api = {
       byPayment: Array<{ name: string; sales: number; grossCents: number }>;
       noUtmSales: number;
       goals: Array<{ id: number; date: string; type: string; targetCents: number }>;
+      pendingCents: number;
+      feesCents: number;
+      metaAdsTaxCents: number;
+      refundPct: number | null;
+      chargebackPct: number | null;
+      salesByHour: number[];
+      metaFunnel: MetaFunnel;
     }>(`/api/summary?from=${from}&to=${to}`),
   orders: (from: string, to: string, extra = '') =>
     get<{ ok: boolean; orders: Order[] }>(`/api/orders?from=${from}&to=${to}${extra}`),
@@ -165,10 +211,45 @@ export const api = {
   deleteOrder: (id: number) => del(`/api/orders/${id}`),
   importOrders: (csv: string) => post<{ ok: boolean; imported: number; skipped: number }>('/api/orders/import', { csv }),
   platform: (platform: string, level: string, from: string, to: string) =>
-    get<{ ok: boolean; rows: PlatformRow[] }>(`/api/platform?platform=${platform}&level=${level}&from=${from}&to=${to}`),
+    get<{
+      ok: boolean;
+      rows: PlatformRow[];
+      untrackedSales: number;
+      pageViews: number;
+      campaignProducts: Record<string, string>;
+    }>(`/api/platform?platform=${platform}&level=${level}&from=${from}&to=${to}`),
   addSpend: (body: Record<string, unknown>) => post('/api/platform/spend', body),
   bulkPlatform: (ids: number[], action: string, valueCents?: number) =>
-    post('/api/platform/bulk', { ids, action, valueCents }),
+    post<{
+      ok: boolean;
+      updated: number;
+      results: Array<{
+        id: number;
+        metaId: string;
+        name: string;
+        ok: boolean;
+        error?: string;
+        status?: string;
+        effectiveStatus?: string;
+        budgetCents?: number;
+      }>;
+    }>('/api/platform/bulk', { ids, action, valueCents }),
+  metaActionLog: () =>
+    get<{
+      ok: boolean;
+      log: Array<{
+        id: number;
+        action: string;
+        level: string;
+        metaId: string;
+        name: string;
+        beforeValue: string;
+        afterValue: string;
+        status: string;
+        detail: string;
+        createdAt: string;
+      }>;
+    }>('/api/meta/action-log'),
   deletePlatformRows: (ids: number[]) => del('/api/platform/rows', { ids }),
   utms: (groupBy: string, from: string, to: string) =>
     get<{
@@ -179,7 +260,7 @@ export const api = {
   integrations: () =>
     get<{
       ok: boolean;
-      accounts: Array<{ id: number; platform: string; name: string; accountId: string; status: string }>;
+      accounts: Array<{ id: number; platform: string; name: string; accountId: string; status: string; source: string; enabled: boolean; metaStatus: string }>;
       webhooks: Webhook[];
       pixels: Pixel[];
       lastPurchase: { occurredAt: number; status: string; detail: string } | null;
@@ -196,11 +277,17 @@ export const api = {
   pixelSnippet: (id: number) => get<{ ok: boolean; snippet: string }>(`/api/pixels/${id}/snippet`),
   metaConnection: () =>
     get<{ ok: boolean; connection: MetaConnection | null }>('/api/meta/connection'),
+  metaAccounts: () =>
+    get<{ ok: boolean; accounts: MetaAdAccount[] }>('/api/meta/accounts'),
+  toggleMetaAccount: (accountId: string, enabled: boolean) =>
+    post<{ ok: boolean; account: MetaAdAccount }>('/api/meta/accounts/toggle', { accountId, enabled }),
+  enableAllMetaAccounts: (enabled: boolean) =>
+    post<{ ok: boolean; updated: number; enabled: boolean }>('/api/meta/accounts/enable-all', { enabled }),
   saveMetaConnection: (body: { accessToken: string; adAccountId: string }) =>
     post<{ ok: boolean; connection: MetaConnection }>('/api/meta/connection', body),
   testMetaConnection: () =>
     post<{ ok: boolean; accountName: string; accountStatus: string }>('/api/meta/connection/test'),
-  syncMeta: (body: { from?: string; to?: string } = {}) =>
+  syncMeta: (body: { from?: string; to?: string; auto?: boolean } = {}) =>
     post<MetaSyncResult>('/api/meta/sync', body),
   deleteMetaConnection: () => del('/api/meta/connection'),
   rules: () => get<{ ok: boolean; rules: Array<Record<string, unknown>> }>('/api/rules'),

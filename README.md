@@ -166,47 +166,95 @@ npm run dev            # http://localhost:3000 — API + painel, banco em memór
 
 As campanhas ativadas no gerenciador aparecem na tela **Meta** na mesma estrutura
 (contas → campanhas → conjuntos → anúncios), com gasto, impressões e cliques por dia
-— como na UTMify. A conexão usa um **token de acesso** (usuário do sistema); o
-fluxo OAuth (login com Facebook) ainda não existe.
+— como na UTMify. A conexão é em nível de **perfil do Facebook**: você autoriza
+com a sua conta ("Adicionar perfil") e escolhe quais contas de anúncio ligar com
+um interruptor cada; o sync puxa as campanhas de **todas as contas ligadas**.
 
-### 1. Gerar o token (sem expiração)
+### 1. Criar o App da Meta e configurar o login (uma vez só)
+
+O botão "Adicionar perfil" usa o **Login do Facebook para Empresas** — para ele funcionar, o painel
+precisa de um App da Meta com as credenciais cadastradas em variáveis de ambiente.
+
+1. Em [developers.facebook.com](https://developers.facebook.com) → **Meus aplicativos
+   → Criar aplicativo** (tipo: **Negócios**).
+2. No App, adicione o produto **Login do Facebook para Empresas**.
+3. Nas configurações do login, cadastre a **URI de redirecionamento OAuth
+   válida**: `https://venda-ativa-standalone.vercel.app/api/meta/oauth/callback`
+   (para testar local, cadastre também `http://localhost:3000/api/meta/oauth/callback`).
+4. Em **Configurações → Básicas**, copie o **ID do aplicativo** e a **Chave secreta
+   do aplicativo**.
+5. Cadastre as duas como variáveis de ambiente na Vercel (**Project → Settings →
+   Environment Variables**, em Production, Preview e Development):
+   - `META_APP_ID` = ID do aplicativo
+   - `META_APP_SECRET` = chave secreta do aplicativo
+6. Faça um novo deploy (ou redeploy) para as variáveis valerem.
+
+> Sem `META_APP_ID`/`META_APP_SECRET`, o botão "Adicionar perfil" mostra um erro
+> claro em português — o fluxo manual por token continua funcionando. A chave
+> secreta **nunca** vai para o código, para logs ou para respostas da API.
+
+### 2. Conectar o perfil no painel
+
+1. **Integrações → Meta Ads — Gerenciador de Anúncios**.
+2. Clique em **Adicionar perfil** — o Facebook pede login (se preciso) e a permissão
+   **`ads_read`** e **`ads_management`** (ler e gerenciar anúncios — é o que permite
+   pausar/ativar e editar orçamento direto no painel, igual à UTMify). Nada é
+   postado na sua conta; alterações só acontecem quando você clica no painel.
+   Se o App exigir uma configuração do Login para Empresas, cadastre o ID dela
+   em `META_OAUTH_CONFIG_ID` na Vercel.
+3. De volta ao painel, aparece o perfil conectado e a seção **Contas de Anúncio
+   (Meta)** com **todas** as contas daquele perfil, cada uma com o status vindo da
+   Meta (**Ativa** ou **Desabilitada**) e um interruptor.
+4. Ligue as contas que você quer sincronizar (ou **Ativar todas**). Se o perfil tem
+   uma só conta, ela já nasce ligada.
+5. Clique em **Sincronizar agora** (ou em **Atualizar** na tela Meta).
+
+O token gerado pelo login é de **longa duração (~60 dias)**. O painel mostra a
+validade e avisa quando estiver para expirar — aí é só clicar em **Reconectar** e
+autorizar de novo. Se o token expirar ou for revogado (erro 190), a conexão é
+marcada como **desconectada** e a sincronização avisa.
+
+### 3. Conectar com token manual (alternativa)
+
+Se preferir não usar o login, o campo manual continua embaixo do botão, sem mudar:
 
 1. No **Gerenciador de Negócios** (business.facebook.com) → **Configurações do negócio
    → Usuários → Usuários do sistema** → **Adicionar** (tipo: Administrador) e dê
    acesso à conta de anúncios com a permissão **Gerenciar campanhas**.
-2. Ainda em Usuários do sistema, selecione o usuário → **Adicionar ativos** →
-   **Contas de anúncios** → marque a conta e a permissão **Gerenciar campanhas**.
-3. **Gerar novo token** para o usuário do sistema, com a permissão **`ads_read`**.
+2. **Gerar novo token** para o usuário do sistema, com as permissões **`ads_read`** e **`ads_management`** (sem a segunda, o painel lê mas não pausa nem edita orçamento).
    O token gerado assim **não expira**.
-4. Copie o token — ele só aparece uma vez.
+3. No painel, cole o **token** e o **ID da conta de anúncio** (ex.: `act_6931458613765`)
+   e clique em **Conectar** — o painel valida o token na Meta antes de salvar.
+4. O token manual conecta **uma só conta**; se havia contas ligadas pelo login, elas
+   são desligadas (o token manual só cobre aquela conta).
 
 > O token dá leitura dos anúncios e das métricas. Ele fica guardado **só no seu
 > banco** (tabela `meta_connections`) e **nunca é exibido** no painel, em logs ou
 > em respostas da API. Não o coloque no código nem no repositório.
 
-### 2. Conectar no painel
-
-1. **Integrações → Meta Ads — Gerenciador de Anúncios**.
-2. Cole o **token** e o **ID da conta de anúncio** (ex.: `act_6931458613765` — pode
-   colar só os números).
-3. Clique em **Conectar** — o painel valida o token na Meta antes de salvar e
-   mostra o nome da conta. Se o token for inválido ou expirado, nada é salvo.
-4. Clique em **Sincronizar agora** (ou em **Atualizar** na tela Meta).
-
-### 3. O que a sincronização traz (e o que não traz)
+### 4. O que a sincronização traz (e o que não traz)
 
 - **Estrutura:** conta, campanhas, conjuntos e anúncios, com status (ativo/pausado)
-  e orçamento diário/vitalício — da Graph API v21.0.
+  e orçamento diário/vitalício — da Graph API v21.0, de **todas as contas ligadas**.
 - **Métricas diárias dos últimos 30 dias:** gasto, impressões e cliques, por dia e
   por nível. As vendas continuam vindo do webhook da Wiapy e são cruzadas com o
   gasto pelo nome da campanha (igual à `utm_campaign`).
-- **Não é tempo real:** a Meta não empurra mudanças. A sincronização busca os dados
-  quando você clica em **Sincronizar agora** ou **Atualizar** na tela Meta.
-- O gasto manual continua funcionando: um gasto manual da mesma campanha no mesmo
-  dia soma ao valor sincronizado (e a sincronização nunca apaga UTMs já preenchidas
-  nem toca em linhas de demonstração).
-- Se o token expirar ou for revogado (erro 190), a conexão é marcada como
-  **desconectada** e a sincronização avisa — gere um novo token e conecte novamente.
+- **Não é tempo real:** a Meta não empurra mudanças. A sincronização roda sozinha
+  **a cada 20 minutos** (Vercel Cron), ao abrir a tela Meta se o último sync tiver
+  mais de 10 min, e no botão **Sincronizar agora**. Para travar o cron com segredo,
+  cadastre `CRON_SECRET` na Vercel (a Vercel manda o header sozinha).
+- O gasto manual continua funcionando nas telas TikTok/Kwai. **Na tela Meta não há
+  gasto manual** — o gasto vem somente do sync automático do Gerenciador.
+- **Controle na tela Meta:** o interruptor de cada campanha/conjunto/anúncio
+  pausa/ativa **na Meta de verdade** e o orçamento diário (campanha CBO ou
+  conjunto ABO) é editável clicando no valor — sempre com confirmação relendo o
+  objeto na Meta e registro no log "Ações feitas na Meta pelo painel".
+- A sincronização nunca apaga UTMs já preenchidas nem toca em linhas de demonstração.
+  Uma conta com falha não trava as demais — o erro aparece no resultado do sync.
+- **Registros manuais** de conta (digitados à mão em Integrações → Contas de anúncio,
+  sem conexão real) **nunca entram no sync** e aparecem na tela como
+  "manual — sem conexão". Só as contas vindas da conexão com o Gerenciador
+  sincronizam. O registro antigo não é apagado — o Marcos decide se remove.
 
 ## Limitações conhecidas (honestas)
 
@@ -221,6 +269,6 @@ fluxo OAuth (login com Facebook) ainda não existe.
   o funil nunca fica zerado por falta de token. Um mesmo pagamento nunca gera 2 Purchases
   (deduplicação por `external_id`).
 - A **importação de gastos** do TikTok e do Kwai continua manual (formulário "Gasto manual").
-  A do **Meta** é automática via token (veja "Conectar o Meta Ads" acima); a conexão OAuth
-  (login com Facebook) ainda não existe, e a sincronização do TikTok/Kwai depende das APIs
+  A do **Meta** é automática via OAuth (login com o Facebook) ou token manual (veja
+  "Conectar o Meta Ads" acima); a sincronização do TikTok/Kwai depende das APIs
   de cada plataforma — fora do escopo desta versão.

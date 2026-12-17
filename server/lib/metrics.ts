@@ -96,7 +96,12 @@ export function summarize(input: SummaryInput): Summary {
   };
 }
 
-// Funil de eventos do pixel. Nunca invertido: cada etapa é no máximo a anterior.
+// Funil de eventos do pixel.
+// LEGADO — a API não usa mais: travar cada etapa pela anterior zerava o
+// InitiateCheckout e o Purchase em lojas sem carrinho (AddToCart = 0 por
+// desenho, como a do galinheiro). Os funis do Resumo e de Eventos mostram
+// as contagens brutas; o funil de Conversão (Meta Ads) aceita Vendas Inic.
+// maior que os ICs. Mantida só para referência/testes.
 export interface FunnelInput {
   pageView: number;
   viewContent: number;
@@ -137,6 +142,11 @@ export interface CampaignMetrics {
   profitCents: number;
 }
 
+// Custo por visualização de página: gasto / PageViews. Null sem PageViews.
+export function cpvCents(spendCents: number, pageViews: number): number | null {
+  return pageViews > 0 ? Math.round(spendCents / pageViews) : null;
+}
+
 export function campaignMetrics(r: CampaignRowLike): CampaignMetrics {
   const profitCents = r.netCents - r.spendCents;
   return {
@@ -150,4 +160,55 @@ export function campaignMetrics(r: CampaignRowLike): CampaignMetrics {
     marginPct: r.netCents !== 0 ? (profitCents / r.netCents) * 100 : null,
     profitCents
   };
+}
+
+// ----------------------------------------------------------------- funil Meta
+// Funil de Conversão (Meta Ads) do Resumo — modelo UTMify:
+// Cliques (Meta) → Vis. Página (PageView) → ICs (InitiateCheckout) →
+// Vendas Inic. (pedidos criados, qualquer status) → Vendas Apr. (aprovados).
+// Os percentuais são relativos aos Cliques (100%). NÃO é um funil
+// decrescente forçado: Vendas Inic. pode ser maior que os ICs — o checkout
+// pode começar no gateway sem o evento do pixel — e isso é esperado, não
+// é erro. Por isso este funil NÃO usa clampFunnel.
+export interface MetaFunnelInput {
+  clicks: number;
+  pageView: number;
+  initiateCheckout: number;
+  ordersCreated: number;
+  ordersApproved: number;
+}
+
+export interface MetaFunnel extends MetaFunnelInput {
+  // Percentual de cada etapa sobre os Cliques (null sem cliques).
+  pctPageView: number | null;
+  pctInitiateCheckout: number | null;
+  pctOrdersCreated: number | null;
+  pctOrdersApproved: number | null;
+}
+
+export function metaFunnel(input: MetaFunnelInput): MetaFunnel {
+  const pct = (n: number) => (input.clicks > 0 ? (n / input.clicks) * 100 : null);
+  return {
+    ...input,
+    pctPageView: pct(input.pageView),
+    pctInitiateCheckout: pct(input.initiateCheckout),
+    pctOrdersCreated: pct(input.ordersCreated),
+    pctOrdersApproved: pct(input.ordersApproved)
+  };
+}
+
+// --------------------------------------------------------- vendas por horário
+// Contagem de vendas por hora do dia (00h–23h, fuso America/Sao_Paulo),
+// a partir das datas de criação dos pedidos. Retorna 24 posições.
+export function hourDistribution(dates: Array<Date | string>): number[] {
+  const out = new Array<number>(24).fill(0);
+  for (const d of dates) {
+    const dt = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(dt.getTime())) continue;
+    const h = Number(
+      dt.toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })
+    );
+    if (h >= 0 && h < 24) out[h]++;
+  }
+  return out;
 }

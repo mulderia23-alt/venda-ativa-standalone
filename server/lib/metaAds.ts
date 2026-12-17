@@ -1,19 +1,18 @@
 // Cliente da Meta Marketing API (Graph API v21.0) + sincronização das
 // campanhas ativadas no Gerenciador de Anúncios para a tabela campaign_metrics.
 //
-// Autenticação por token nesta versão: o token de acesso (usuário do sistema,
-// sem expiração, com permissão ads_read) fica guardado na tabela
-// meta_connections, no banco do usuário — nunca em código, log ou resposta.
-// O fluxo OAuth (login com Facebook) pode substituir este token no futuro:
-// o cliente já recebe o token como parâmetro e a tabela já separa a
-// credencial por conta de anúncio, então o OAuth só precisaria trocar a
-// origem do token.
+// Autenticação: OAuth (login com o Facebook, token de longa duração do perfil
+// — ver server/lib/metaOAuth.ts) ou token manual de usuário do sistema. Nos
+// dois casos o token fica guardado na tabela meta_connections, no banco do
+// usuário — nunca em código, log ou resposta. O cliente recebe o token como
+// parâmetro, então o sync funciona igual com qualquer origem de token.
 //
 // O que a sincronização traz: estrutura (contas → campanhas → conjuntos →
 // anúncios) com status e orçamento, e insights diários (gasto, impressões,
-// cliques) dos últimos 30 dias. Não é tempo real — a Meta não empurra
-// mudanças; a sincronização busca os dados quando o usuário clica em
-// "Atualizar" (tela Meta) ou "Sincronizar agora" (Integrações).
+// cliques) dos últimos 30 dias, de TODAS as contas ligadas. Não é tempo real
+// — a Meta não empurra mudanças; a sincronização roda sozinha a cada 20 min
+// (Vercel Cron → POST /api/meta/cron-sync), ao abrir a tela Meta se o último
+// sync tiver mais de 10 min, e no botão "Sincronizar agora" (Integrações).
 import { and, eq, gte, lte } from 'drizzle-orm';
 import * as schema from '../db/schema.js';
 import type { DB } from '../db/client.js';
@@ -36,6 +35,7 @@ export interface MetaCampaign {
   id: string;
   name: string;
   status: string;
+  effectiveStatus: string;
   dailyBudgetCents: number;
   lifetimeBudgetCents: number;
 }
@@ -44,6 +44,7 @@ export interface MetaAdset {
   id: string;
   name: string;
   status: string;
+  effectiveStatus: string;
   dailyBudgetCents: number;
   lifetimeBudgetCents: number;
   campaignId: string;
@@ -53,6 +54,7 @@ export interface MetaAd {
   id: string;
   name: string;
   status: string;
+  effectiveStatus: string;
   campaignId: string;
   adsetId: string;
 }
@@ -70,11 +72,46 @@ export interface MetaInsightRow {
   clicks: number;
 }
 
+export interface MetaAdAccount {
+  id: string; // só números, sem "act_"
+  name: string;
+  accountStatus: number; // 1 = ativa, 2 = desabilitada, ...
+}
+
+// account_status da Meta → rótulo pt-BR (como a UTMify mostra).
+export function accountStatusLabel(code: number): string {
+  switch (code) {
+    case 1:
+    case 201:
+      return 'Ativa';
+    case 2:
+      return 'Desabilitada';
+    case 3:
+      return 'Não liquidada';
+    case 7:
+      return 'Em revisão';
+    case 8:
+      return 'Em carência';
+    case 9:
+      return 'Encerrando';
+    case 100:
+      return 'Pendente de liquidação';
+    case 101:
+      return 'Em análise';
+    default:
+      return 'Desabilitada';
+  }
+}
+
 export interface MetaClient {
   testConnection(
     token: string,
     adAccountId: string
   ): Promise<{ accountName: string; accountStatus: string }>;
+  // Perfil do Facebook dono do token (OAuth): id + nome.
+  fetchProfile(token: string): Promise<{ id: string; name: string }>;
+  // Todas as contas de anúncio do perfil (OAuth ou token com acesso).
+  listAdAccounts(token: string): Promise<MetaAdAccount[]>;
   listCampaigns(token: string, adAccountId: string): Promise<MetaCampaign[]>;
   listAdsets(token: string, adAccountId: string): Promise<MetaAdset[]>;
   listAds(token: string, adAccountId: string): Promise<MetaAd[]>;
@@ -85,6 +122,23 @@ export interface MetaClient {
     from: string,
     to: string
   ): Promise<MetaInsightRow[]>;
+  // Fase 2 — controle real na Graph API (exige ads_management):
+  // lê o estado atual do objeto (status/effective_status/orçamento).
+  getObjectState(token: string, metaId: string): Promise<MetaObjectState>;
+  // Pausa/ativa e CONFIRMA relendo o objeto; devolve o estado relido.
+  updateStatus(token: string, metaId: string, status: 'ACTIVE' | 'PAUSED'): Promise<MetaObjectState>;
+  // Define o orçamento diário (centavos) e CONFIRMA relendo o objeto.
+  updateDailyBudget(token: string, metaId: string, dailyBudgetCents: number): Promise<MetaObjectState>;
+}
+
+// Estado relido de uma campanha/conjunto/anúncio na Meta.
+export interface MetaObjectState {
+  id: string;
+  name: string;
+  status: string; // ACTIVE | PAUSED | ...
+  effectiveStatus: string; // ACTIVE | PAUSED | CAMPAIGN_PAUSED | ...
+  dailyBudgetCents: number;
+  lifetimeBudgetCents: number;
 }
 
 // -------------------------------------------------------------- utilidades
@@ -195,10 +249,56 @@ async function graphList<T>(
   return out;
 }
 
+// ATENÇÃO: daily_budget/lifetime_budget da Graph API já vêm em CENTAVOS
+// (unidade mínima da moeda da conta) — diferente de spend dos insights, que
+// vem em reais decimais. Não multiplicar por 100 aqui.
+// POST na Graph API (Fase 2): o token vai no corpo form-urlencoded, nunca
+// na URL. Erros seguem o mesmo padrão do graphGet (190 = token inválido).
+async function graphPost(
+  path: string,
+  token: string,
+  params: Record<string, string>,
+  fetchImpl: FetchImpl = fetch
+): Promise<unknown> {
+  const body = new URLSearchParams({ access_token: token, ...params });
+  let res: Response;
+  try {
+    res = await fetchImpl(`${GRAPH_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(30000)
+    });
+  } catch (e) {
+    throw new MetaApiError(`Não foi possível falar com a Meta: ${(e as Error).message}`);
+  }
+  const json = (await res.json().catch(() => null)) as {
+    error?: { code?: number; message?: string; error_subcode?: number };
+  } | null;
+  if (!res.ok || json?.error) {
+    const code = json?.error?.code ?? null;
+    const message = json?.error?.message ?? `Meta respondeu HTTP ${res.status}`;
+    if (code === 190) {
+      throw new MetaApiError(
+        'Token inválido ou expirado (erro 190 da Meta). Reconecte o perfil em Integrações → Meta Ads.',
+        190
+      );
+    }
+    if (code === 200 || code === 10 || code === 294) {
+      throw new MetaApiError(
+        `A Meta negou a alteração (erro ${code}): ${message} — confira se o perfil foi autorizado com a permissão de gerenciar anúncios (ads_management); se conectou antes dela existir, clique em Reconectar.`,
+        code
+      );
+    }
+    throw new MetaApiError(`Meta respondeu: ${message}`, code);
+  }
+  return json;
+}
+
 function budgetOf(row: Record<string, unknown>): { dailyBudgetCents: number; lifetimeBudgetCents: number } {
   return {
-    dailyBudgetCents: moneyToCents(row.daily_budget),
-    lifetimeBudgetCents: moneyToCents(row.lifetime_budget)
+    dailyBudgetCents: intOrZero(row.daily_budget),
+    lifetimeBudgetCents: intOrZero(row.lifetime_budget)
   };
 }
 
@@ -220,16 +320,40 @@ export const realMetaClient: MetaClient = {
     return { accountName: row.name, accountStatus: String(row.account_status ?? '') };
   },
 
+  async fetchProfile(token) {
+    const row = (await graphGet('/me', token, { fields: 'id,name' })) as {
+      id?: string;
+      name?: string;
+    };
+    if (!row?.id || !row?.name) throw new MetaApiError('A Meta não devolveu o perfil — confira o token.');
+    return { id: String(row.id), name: String(row.name) };
+  },
+
+  async listAdAccounts(token) {
+    const rows = await graphList<Record<string, unknown>>('/me/adaccounts', token, {
+      fields: 'id,name,account_status',
+      limit: '100'
+    });
+    return rows
+      .filter((r) => typeof r.id === 'string' && r.id)
+      .map((r) => ({
+        id: String(r.id),
+        name: String(r.name ?? ''),
+        accountStatus: typeof r.account_status === 'number' ? r.account_status : Number(r.account_status ?? 2)
+      }));
+  },
+
   async listCampaigns(token, adAccountId) {
     const id = normalizeAdAccountId(adAccountId);
     const rows = await graphList<Record<string, unknown>>(`/${id}/campaigns`, token, {
-      fields: 'id,name,status,daily_budget,lifetime_budget',
+      fields: 'id,name,status,effective_status,daily_budget,lifetime_budget',
       limit: '100'
     });
     return rows.map((r) => ({
       id: String(r.id ?? ''),
       name: String(r.name ?? ''),
       status: String(r.status ?? ''),
+      effectiveStatus: String(r.effective_status ?? r.status ?? ''),
       ...budgetOf(r)
     }));
   },
@@ -237,13 +361,14 @@ export const realMetaClient: MetaClient = {
   async listAdsets(token, adAccountId) {
     const id = normalizeAdAccountId(adAccountId);
     const rows = await graphList<Record<string, unknown>>(`/${id}/adsets`, token, {
-      fields: 'id,name,status,daily_budget,lifetime_budget,campaign_id',
+      fields: 'id,name,status,effective_status,daily_budget,lifetime_budget,campaign_id',
       limit: '100'
     });
     return rows.map((r) => ({
       id: String(r.id ?? ''),
       name: String(r.name ?? ''),
       status: String(r.status ?? ''),
+      effectiveStatus: String(r.effective_status ?? r.status ?? ''),
       campaignId: idOf(r.campaign_id),
       ...budgetOf(r)
     }));
@@ -252,13 +377,14 @@ export const realMetaClient: MetaClient = {
   async listAds(token, adAccountId) {
     const id = normalizeAdAccountId(adAccountId);
     const rows = await graphList<Record<string, unknown>>(`/${id}/ads`, token, {
-      fields: 'id,name,status,campaign_id,adset_id',
+      fields: 'id,name,status,effective_status,campaign_id,adset_id',
       limit: '100'
     });
     return rows.map((r) => ({
       id: String(r.id ?? ''),
       name: String(r.name ?? ''),
       status: String(r.status ?? ''),
+      effectiveStatus: String(r.effective_status ?? r.status ?? ''),
       campaignId: idOf(r.campaign_id),
       adsetId: idOf(r.adset_id)
     }));
@@ -287,17 +413,49 @@ export const realMetaClient: MetaClient = {
         impressions: intOrZero(r.impressions),
         clicks: intOrZero(r.clicks)
       }));
+  },
+
+  async getObjectState(token, metaId) {
+    const row = (await graphGet(`/${metaId}`, token, {
+      fields: 'id,name,status,effective_status,daily_budget,lifetime_budget'
+    })) as Record<string, unknown>;
+    return {
+      id: String(row.id ?? metaId),
+      name: String(row.name ?? ''),
+      status: String(row.status ?? ''),
+      effectiveStatus: String(row.effective_status ?? row.status ?? ''),
+      ...budgetOf(row)
+    };
+  },
+
+  async updateStatus(token, metaId, status) {
+    await graphPost(`/${metaId}`, token, { status });
+    // Confirma relendo: o que vale é o effective_status que a Meta devolve.
+    return this.getObjectState(token, metaId);
+  },
+
+  async updateDailyBudget(token, metaId, dailyBudgetCents) {
+    if (!Number.isFinite(dailyBudgetCents) || dailyBudgetCents <= 0) {
+      throw new MetaApiError('Orçamento inválido: informe um valor maior que zero.');
+    }
+    await graphPost(`/${metaId}`, token, { daily_budget: String(Math.round(dailyBudgetCents)) });
+    return this.getObjectState(token, metaId);
   }
 };
 
 // ------------------------------------------------------------- sincronização
+// Sincronização multi-conta (modelo UTMify): o sync itera sobre todas as
+// contas de anúncio LIGADAS do perfil e faz o upsert diário em
+// campaign_metrics. Dados da Meta vencem gasto/impressões/cliques/status/
+// orçamento; utm_* nunca são apagados; linhas demo nunca são tocadas.
 export interface SyncOptions {
   from?: string; // YYYY-MM-DD; padrão: 30 dias atrás
   to?: string; // YYYY-MM-DD; padrão: hoje
 }
 
 export interface SyncResult {
-  account: string;
+  account: string; // nome da primeira conta sincronizada (ou do perfil)
+  accounts: number; // quantas contas foram sincronizadas
   campaigns: number;
   adsets: number;
   ads: number;
@@ -305,10 +463,14 @@ export interface SyncResult {
   inserted: number;
   updated: number;
   skippedDemo: number;
+  errors: string[]; // falhas por conta (a conta é pulada e as demais continuam)
 }
 
 interface UpsertRow {
   level: 'account' | 'campaign' | 'adset' | 'ad';
+  metaId: string; // ID real na Meta ('' no nível account)
+  metaAccountId: string; // act_<números>
+  effectiveStatus: string;
   accountName: string;
   campaignName: string;
   adsetName: string;
@@ -333,6 +495,264 @@ function rowKey(r: UpsertRow): string {
   ].join('|');
 }
 
+interface AccountSyncCounters {
+  campaigns: number;
+  adsets: number;
+  ads: number;
+  days: Set<string>;
+  inserted: number;
+  updated: number;
+  skippedDemo: number;
+}
+
+// Sincroniza UMA conta de anúncio: busca estrutura + insights e faz o upsert
+// das linhas diárias. O mapa `byKey` é compartilhado entre as contas (a
+// chave inclui o nome da conta, então não há colisão entre contas).
+async function syncOneAccount(
+  db: DB,
+  client: MetaClient,
+  token: string,
+  adAccountId: string,
+  from: string,
+  to: string,
+  byKey: Map<string, typeof schema.campaignMetrics.$inferSelect>
+): Promise<AccountSyncCounters> {
+  const counters: AccountSyncCounters = {
+    campaigns: 0,
+    adsets: 0,
+    ads: 0,
+    days: new Set(),
+    inserted: 0,
+    updated: 0,
+    skippedDemo: 0
+  };
+
+  // 1) Valida o token e pega o nome da conta (erro 190 → desconecta).
+  // O 190 é lançado para cima: o token vale para todas as contas.
+  const test = await client.testConnection(token, adAccountId);
+  const accountName = test.accountName;
+  const accountStatus = test.accountStatus;
+
+  // 2) Busca estrutura + insights ANTES de escrever qualquer linha.
+  const [campaigns, adsets, ads] = await Promise.all([
+    client.listCampaigns(token, adAccountId),
+    client.listAdsets(token, adAccountId),
+    client.listAds(token, adAccountId)
+  ]);
+  const [accountInsights, campaignInsights, adsetInsights, adInsights] = await Promise.all([
+    client.getInsights(token, adAccountId, 'account', from, to),
+    client.getInsights(token, adAccountId, 'campaign', from, to),
+    client.getInsights(token, adAccountId, 'adset', from, to),
+    client.getInsights(token, adAccountId, 'ad', from, to)
+  ]);
+  counters.campaigns = campaigns.length;
+  counters.adsets = adsets.length;
+  counters.ads = ads.length;
+
+  const campaignById = new Map(campaigns.map((c) => [c.id, c]));
+  const adsetById = new Map(adsets.map((a) => [a.id, a]));
+  const adById = new Map(ads.map((a) => [a.id, a]));
+
+  // 3) Monta as linhas diárias por nível.
+  const rows: UpsertRow[] = [];
+  for (const ins of accountInsights) {
+    rows.push({
+      level: 'account',
+      metaId: '',
+      metaAccountId: normalizeAdAccountId(adAccountId),
+      effectiveStatus: '',
+      accountName,
+      campaignName: '',
+      adsetName: '',
+      adName: '',
+      date: insightDateToTimestamp(ins.date),
+      status: accountStatus === '1' ? 'ativo' : 'pausado',
+      spendCents: ins.spendCents,
+      budgetCents: 0,
+      impressions: ins.impressions,
+      clicks: ins.clicks
+    });
+  }
+  for (const ins of campaignInsights) {
+    const c = ins.campaignId ? campaignById.get(ins.campaignId) : undefined;
+    rows.push({
+      level: 'campaign',
+      metaId: c?.id ?? ins.campaignId ?? '',
+      metaAccountId: normalizeAdAccountId(adAccountId),
+      effectiveStatus: c?.effectiveStatus ?? '',
+      accountName,
+      campaignName: c?.name ?? ins.campaignName ?? '',
+      adsetName: '',
+      adName: '',
+      date: insightDateToTimestamp(ins.date),
+      status: c ? metaStatusToPanel(c.effectiveStatus || c.status) : 'pausado',
+      spendCents: ins.spendCents,
+      budgetCents: c ? c.dailyBudgetCents || c.lifetimeBudgetCents : 0,
+      impressions: ins.impressions,
+      clicks: ins.clicks
+    });
+  }
+  for (const ins of adsetInsights) {
+    const a = ins.adsetId ? adsetById.get(ins.adsetId) : undefined;
+    const c = a?.campaignId ? campaignById.get(a.campaignId) : undefined;
+    rows.push({
+      level: 'adset',
+      metaId: a?.id ?? ins.adsetId ?? '',
+      metaAccountId: normalizeAdAccountId(adAccountId),
+      effectiveStatus: a?.effectiveStatus ?? '',
+      accountName,
+      campaignName: c?.name ?? ins.campaignName ?? '',
+      adsetName: a?.name ?? ins.adsetName ?? '',
+      adName: '',
+      date: insightDateToTimestamp(ins.date),
+      status: a ? metaStatusToPanel(a.effectiveStatus || a.status) : 'pausado',
+      spendCents: ins.spendCents,
+      budgetCents: a ? a.dailyBudgetCents || a.lifetimeBudgetCents : 0,
+      impressions: ins.impressions,
+      clicks: ins.clicks
+    });
+  }
+  for (const ins of adInsights) {
+    const ad = ins.adId ? adById.get(ins.adId) : undefined;
+    const a = ad?.adsetId ? adsetById.get(ad.adsetId) : undefined;
+    const c = ad?.campaignId
+      ? campaignById.get(ad.campaignId)
+      : a?.campaignId
+        ? campaignById.get(a.campaignId)
+        : undefined;
+    rows.push({
+      level: 'ad',
+      metaId: ad?.id ?? ins.adId ?? '',
+      metaAccountId: normalizeAdAccountId(adAccountId),
+      effectiveStatus: ad?.effectiveStatus ?? '',
+      accountName,
+      campaignName: c?.name ?? ins.campaignName ?? '',
+      adsetName: a?.name ?? ins.adsetName ?? '',
+      adName: ad?.name ?? ins.adName ?? '',
+      date: insightDateToTimestamp(ins.date),
+      status: ad ? metaStatusToPanel(ad.effectiveStatus || ad.status) : 'pausado',
+      spendCents: ins.spendCents,
+      budgetCents: 0,
+      impressions: ins.impressions,
+      clicks: ins.clicks
+    });
+  }
+
+  // 3b) Estrutura de hoje: campanha/conjunto/anúncio sem insight hoje ganha
+  // uma linha zerada de hoje (com meta_id/status/orçamento atuais), para
+  // aparecer na tela com interruptor e orçamento editáveis. Só quando o
+  // período termina hoje — sync histórico não inventa linha.
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  if (to === todayStr) {
+    const seenToday = new Set(
+      rows.filter((r) => dayKey(r.date) === to).map((r) => `${r.level}|${r.metaId}`)
+    );
+    const todayDate = insightDateToTimestamp(to);
+    const base = {
+      metaAccountId: normalizeAdAccountId(adAccountId),
+      accountName,
+      date: todayDate,
+      spendCents: 0,
+      impressions: 0,
+      clicks: 0
+    };
+    if (!seenToday.has('account|')) {
+      rows.push({
+        ...base, level: 'account', metaId: '', effectiveStatus: '',
+        campaignName: '', adsetName: '', adName: '',
+        status: accountStatus === '1' ? 'ativo' : 'pausado', budgetCents: 0
+      });
+    }
+    for (const c of campaigns) {
+      if (seenToday.has(`campaign|${c.id}`)) continue;
+      rows.push({
+        ...base, level: 'campaign', metaId: c.id, effectiveStatus: c.effectiveStatus,
+        campaignName: c.name, adsetName: '', adName: '',
+        status: metaStatusToPanel(c.effectiveStatus || c.status),
+        budgetCents: c.dailyBudgetCents || c.lifetimeBudgetCents
+      });
+    }
+    for (const a of adsets) {
+      if (seenToday.has(`adset|${a.id}`)) continue;
+      rows.push({
+        ...base, level: 'adset', metaId: a.id, effectiveStatus: a.effectiveStatus,
+        campaignName: campaignById.get(a.campaignId)?.name ?? '', adsetName: a.name, adName: '',
+        status: metaStatusToPanel(a.effectiveStatus || a.status),
+        budgetCents: a.dailyBudgetCents || a.lifetimeBudgetCents
+      });
+    }
+    for (const ad of ads) {
+      if (seenToday.has(`ad|${ad.id}`)) continue;
+      rows.push({
+        ...base, level: 'ad', metaId: ad.id, effectiveStatus: ad.effectiveStatus,
+        campaignName: campaignById.get(ad.campaignId)?.name ?? '',
+        adsetName: adsetById.get(ad.adsetId)?.name ?? '', adName: ad.name,
+        status: metaStatusToPanel(ad.effectiveStatus || ad.status), budgetCents: 0
+      });
+    }
+  }
+
+  // 4) Upsert: dados da Meta vencem gasto/impressões/cliques/status/orçamento.
+  // Campos utm_* nunca são tocados; linhas de demonstração nunca são alteradas
+  // (se uma linha demo ocupa a chave, o dia é pulado e contado em skippedDemo).
+  for (const row of rows) {
+    counters.days.add(dayKey(row.date));
+    const key = rowKey(row);
+    const prev = byKey.get(key);
+    if (prev) {
+      if (prev.isDemo) {
+        counters.skippedDemo++;
+        continue;
+      }
+      await db
+        .update(schema.campaignMetrics)
+        .set({
+          status: row.status,
+          metaId: row.metaId || prev.metaId,
+          metaAccountId: row.metaAccountId || prev.metaAccountId,
+          effectiveStatus: row.effectiveStatus || prev.effectiveStatus,
+          spendCents: row.spendCents,
+          budgetCents: row.budgetCents,
+          impressions: row.impressions,
+          clicks: row.clicks
+        })
+        .where(eq(schema.campaignMetrics.id, prev.id));
+      counters.updated++;
+    } else {
+      const [created] = await db
+        .insert(schema.campaignMetrics)
+        .values({
+          platform: 'meta',
+          level: row.level,
+          accountName: row.accountName,
+          campaignName: row.campaignName,
+          adsetName: row.adsetName,
+          adName: row.adName,
+          date: row.date,
+          status: row.status,
+          metaId: row.metaId,
+          metaAccountId: row.metaAccountId,
+          effectiveStatus: row.effectiveStatus,
+          spendCents: row.spendCents,
+          budgetCents: row.budgetCents,
+          impressions: row.impressions,
+          clicks: row.clicks,
+          utmCampaign: row.level === 'campaign' ? row.campaignName : '',
+          utmSource: 'facebook',
+          utmMedium: 'cpc'
+        })
+        .returning();
+      byKey.set(key, created);
+      counters.inserted++;
+    }
+  }
+  return counters;
+}
+
+// Sincroniza TODAS as contas de anúncio ligadas no perfil (interruptores em
+// Integrações → Meta Ads). Uma conta com falha não trava as demais; só o erro
+// 190 (token inválido/expirado) interrompe tudo e marca a conexão como
+// desconectada, porque o token vale para todas as contas.
 export async function syncMetaAds(
   db: DB,
   opts: SyncOptions = {},
@@ -350,7 +770,31 @@ export async function syncMetaAds(
     throw new Error('Conexão com o Meta Ads sem token. Desconecte e conecte novamente.');
   }
   const token = conn.accessToken;
-  const adAccountId = normalizeAdAccountId(conn.adAccountId);
+
+  // Contas ligadas: só registros vindos da conexão real com o Gerenciador
+  // (source='meta') e com o interruptor ligado. Registros manuais digitados
+  // à mão (source='manual') nunca entram no sync — não há token para eles.
+  const enabledAccounts = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(
+      and(
+        eq(schema.adAccounts.platform, 'meta'),
+        eq(schema.adAccounts.source, 'meta'),
+        eq(schema.adAccounts.enabled, true)
+      )
+    )
+    .orderBy(schema.adAccounts.id);
+  let accountIds = enabledAccounts.map((a) => a.accountId).filter(Boolean);
+  if (accountIds.length === 0 && conn.adAccountId) {
+    // Compatibilidade: conexões manuais antigas sem registro espelhado.
+    accountIds = [conn.adAccountId];
+  }
+  if (accountIds.length === 0) {
+    throw new Error(
+      'Nenhuma conta de anúncio ativada. Ative ao menos uma conta em Integrações → Meta Ads → Contas de Anúncio.'
+    );
+  }
 
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
   const thirtyDaysAgo = new Date(Date.now() - 29 * 86400000).toLocaleDateString('en-CA', {
@@ -359,116 +803,8 @@ export async function syncMetaAds(
   const from = opts.from || thirtyDaysAgo;
   const to = opts.to || today;
 
-  // 1) Valida o token e pega o nome da conta (erro 190 → desconecta).
-  let accountName = conn.accountName;
-  let accountStatus = '';
-  try {
-    const test = await client.testConnection(token, adAccountId);
-    accountName = test.accountName;
-    accountStatus = test.accountStatus;
-  } catch (e) {
-    if (e instanceof MetaApiError && e.code === 190) {
-      await db
-        .update(schema.metaConnections)
-        .set({ status: 'desconectada' })
-        .where(eq(schema.metaConnections.id, conn.id));
-    }
-    throw e;
-  }
-
-  // 2) Busca estrutura + insights ANTES de escrever qualquer linha.
-  const [campaigns, adsets, ads] = await Promise.all([
-    client.listCampaigns(token, adAccountId),
-    client.listAdsets(token, adAccountId),
-    client.listAds(token, adAccountId)
-  ]);
-  const [accountInsights, campaignInsights, adsetInsights, adInsights] = await Promise.all([
-    client.getInsights(token, adAccountId, 'account', from, to),
-    client.getInsights(token, adAccountId, 'campaign', from, to),
-    client.getInsights(token, adAccountId, 'adset', from, to),
-    client.getInsights(token, adAccountId, 'ad', from, to)
-  ]);
-
-  const campaignById = new Map(campaigns.map((c) => [c.id, c]));
-  const adsetById = new Map(adsets.map((a) => [a.id, a]));
-  const adById = new Map(ads.map((a) => [a.id, a]));
-
-  // 3) Monta as linhas diárias por nível.
-  const rows: UpsertRow[] = [];
-  for (const ins of accountInsights) {
-    rows.push({
-      level: 'account',
-      accountName,
-      campaignName: '',
-      adsetName: '',
-      adName: '',
-      date: insightDateToTimestamp(ins.date),
-      status: accountStatus === '1' ? 'ativo' : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: 0,
-      impressions: ins.impressions,
-      clicks: ins.clicks
-    });
-  }
-  for (const ins of campaignInsights) {
-    const c = ins.campaignId ? campaignById.get(ins.campaignId) : undefined;
-    rows.push({
-      level: 'campaign',
-      accountName,
-      campaignName: c?.name ?? ins.campaignName ?? '',
-      adsetName: '',
-      adName: '',
-      date: insightDateToTimestamp(ins.date),
-      status: c ? metaStatusToPanel(c.status) : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: c ? c.dailyBudgetCents || c.lifetimeBudgetCents : 0,
-      impressions: ins.impressions,
-      clicks: ins.clicks
-    });
-  }
-  for (const ins of adsetInsights) {
-    const a = ins.adsetId ? adsetById.get(ins.adsetId) : undefined;
-    const c = a?.campaignId ? campaignById.get(a.campaignId) : undefined;
-    rows.push({
-      level: 'adset',
-      accountName,
-      campaignName: c?.name ?? ins.campaignName ?? '',
-      adsetName: a?.name ?? ins.adsetName ?? '',
-      adName: '',
-      date: insightDateToTimestamp(ins.date),
-      status: a ? metaStatusToPanel(a.status) : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: a ? a.dailyBudgetCents || a.lifetimeBudgetCents : 0,
-      impressions: ins.impressions,
-      clicks: ins.clicks
-    });
-  }
-  for (const ins of adInsights) {
-    const ad = ins.adId ? adById.get(ins.adId) : undefined;
-    const a = ad?.adsetId ? adsetById.get(ad.adsetId) : undefined;
-    const c = ad?.campaignId
-      ? campaignById.get(ad.campaignId)
-      : a?.campaignId
-        ? campaignById.get(a.campaignId)
-        : undefined;
-    rows.push({
-      level: 'ad',
-      accountName,
-      campaignName: c?.name ?? ins.campaignName ?? '',
-      adsetName: a?.name ?? ins.adsetName ?? '',
-      adName: ad?.name ?? ins.adName ?? '',
-      date: insightDateToTimestamp(ins.date),
-      status: ad ? metaStatusToPanel(ad.status) : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: 0,
-      impressions: ins.impressions,
-      clicks: ins.clicks
-    });
-  }
-
-  // 4) Upsert: dados da Meta vencem gasto/impressões/cliques/status/orçamento.
-  // Campos utm_* nunca são tocados; linhas de demonstração nunca são alteradas
-  // (se uma linha demo ocupa a chave, o dia é pulado e contado em skippedDemo).
+  // Linhas existentes no período (todas as contas): o upsert casa pela chave
+  // (que inclui o nome da conta), então uma única consulta basta.
   const fromDate = new Date(`${from}T00:00:00-03:00`);
   const toDate = new Date(`${to}T23:59:59-03:00`);
   const existing = await db
@@ -488,69 +824,67 @@ export async function syncMetaAds(
     ])
   );
 
-  let inserted = 0;
-  let updated = 0;
-  let skippedDemo = 0;
-  const days = new Set<string>();
-  for (const row of rows) {
-    days.add(dayKey(row.date));
-    const key = rowKey(row);
-    const prev = byKey.get(key);
-    if (prev) {
-      if (prev.isDemo) {
-        skippedDemo++;
-        continue;
+  const total: SyncResult = {
+    account: conn.profileName || conn.accountName,
+    accounts: 0,
+    campaigns: 0,
+    adsets: 0,
+    ads: 0,
+    days: 0,
+    inserted: 0,
+    updated: 0,
+    skippedDemo: 0,
+    errors: []
+  };
+  const allDays = new Set<string>();
+  let firstAccountName = '';
+
+  for (const accountId of accountIds) {
+    try {
+      const c = await syncOneAccount(db, client, token, accountId, from, to, byKey);
+      total.accounts++;
+      total.campaigns += c.campaigns;
+      total.adsets += c.adsets;
+      total.ads += c.ads;
+      total.inserted += c.inserted;
+      total.updated += c.updated;
+      total.skippedDemo += c.skippedDemo;
+      for (const d of c.days) allDays.add(d);
+      if (!firstAccountName) {
+        const [row] = await db
+          .select()
+          .from(schema.adAccounts)
+          .where(
+            and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, accountId))
+          )
+          .limit(1);
+        firstAccountName = row?.name || '';
       }
-      await db
-        .update(schema.campaignMetrics)
-        .set({
-          status: row.status,
-          spendCents: row.spendCents,
-          budgetCents: row.budgetCents,
-          impressions: row.impressions,
-          clicks: row.clicks
-        })
-        .where(eq(schema.campaignMetrics.id, prev.id));
-      updated++;
-    } else {
-      const [created] = await db
-        .insert(schema.campaignMetrics)
-        .values({
-          platform: 'meta',
-          level: row.level,
-          accountName: row.accountName,
-          campaignName: row.campaignName,
-          adsetName: row.adsetName,
-          adName: row.adName,
-          date: row.date,
-          status: row.status,
-          spendCents: row.spendCents,
-          budgetCents: row.budgetCents,
-          impressions: row.impressions,
-          clicks: row.clicks,
-          utmCampaign: row.level === 'campaign' ? row.campaignName : '',
-          utmSource: 'facebook',
-          utmMedium: 'cpc'
-        })
-        .returning();
-      byKey.set(key, created);
-      inserted++;
+    } catch (e) {
+      if (e instanceof MetaApiError && e.code === 190) {
+        await db
+          .update(schema.metaConnections)
+          .set({ status: 'desconectada' })
+          .where(eq(schema.metaConnections.id, conn.id));
+        throw e;
+      }
+      total.errors.push(`${accountId}: ${(e as Error).message}`);
     }
   }
 
+  if (total.accounts === 0) {
+    throw new Error(
+      total.errors[0] ?? 'Nenhuma conta pôde ser sincronizada. Confira a conexão em Integrações → Meta Ads.'
+    );
+  }
+
+  total.days = allDays.size;
+  if (firstAccountName) total.account = firstAccountName;
+
   await db
     .update(schema.metaConnections)
-    .set({ lastSyncAt: new Date(), status: 'conectada', accountName })
+    .set({ lastSyncAt: new Date(), status: 'conectada' })
     .where(eq(schema.metaConnections.id, conn.id));
 
-  return {
-    account: accountName,
-    campaigns: campaigns.length,
-    adsets: adsets.length,
-    ads: ads.length,
-    days: days.size,
-    inserted,
-    updated,
-    skippedDemo
-  };
+  return total;
 }

@@ -1,0 +1,176 @@
+// Teste da Fase 2 — controle real na Meta (pausar/ativar/orçamento),
+// sync automático (cron + auto ao abrir) e log de ações.
+// Banco em memória (pg-mem) e Graph API mockada via fetch global.
+// Uso: npm run test:control
+process.env.USE_PG_MEM = '1';
+process.env.ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'mulder.ia23@gmail.com';
+process.env.DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || 'senha-teste-local';
+process.env.META_APP_ID = 'APP_ID_FAKE_SOMENTE_PARA_TESTE';
+process.env.META_APP_SECRET = 'APP_SECRET_FAKE_SOMENTE_PARA_TESTE';
+delete process.env.CRON_SECRET;
+
+const { getDb } = await import('../server/db/client.js');
+const schema = await import('../server/db/schema.js');
+const { eq } = await import('drizzle-orm');
+const metaAds = await import('../server/lib/metaAds.js');
+const { handleDashboardApi } = await import('../server/routes.js');
+
+let failures = 0;
+function check(name: string, cond: boolean, extra = '') {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? ' — ' + extra : ''}`);
+  if (!cond) failures++;
+}
+
+const db = await getDb();
+
+// ---------------------------------------------------------- mock da Graph
+// Estado "na Meta" dos objetos; o POST altera e o GET relê (confirmação).
+const metaObjects: Record<string, any> = {
+  '9001': { id: '9001', name: 'conjunto-trauma', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '3000' },
+  '9002': { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }
+};
+const graphCalls: Array<{ method: string; url: string; body: string }> = [];
+
+(globalThis as any).fetch = (async (input: any, init: any = {}) => {
+  const url = String(input);
+  const method = String(init.method ?? 'GET').toUpperCase();
+  const body = String(init.body ?? '');
+  graphCalls.push({ method, url, body });
+  let payload: unknown;
+  let ok = true;
+  const objMatch = url.match(/graph\.facebook\.com\/v21\.0\/(\d+)(\?|$)/);
+  if (url.includes('/act_555/campaigns')) {
+    // daily_budget já vem em centavos da Graph: "5000" = R$ 50,00
+    payload = { data: [{ id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }] };
+  } else if (objMatch && metaObjects[objMatch[1]]) {
+    const obj = metaObjects[objMatch[1]];
+    if (method === 'POST') {
+      const params = new URLSearchParams(body);
+      if (params.get('status')) {
+        obj.status = params.get('status');
+        obj.effective_status = params.get('status');
+      }
+      if (params.get('daily_budget')) obj.daily_budget = params.get('daily_budget');
+      payload = { success: true };
+    } else {
+      payload = { ...obj };
+    }
+  } else {
+    ok = false;
+    payload = { error: { code: 1, message: `URL não mockada no teste: ${method} ${url}` } };
+  }
+  return { ok, status: ok ? 200 : 400, json: async () => payload };
+}) as typeof fetch;
+
+// ------------------------------------------- unidade: orçamento em centavos
+const campaigns = await metaAds.realMetaClient.listCampaigns('TOKEN_FAKE', 'act_555');
+check(
+  'daily_budget "5000" da Graph = 5000 centavos (não multiplica por 100)',
+  campaigns[0]?.dailyBudgetCents === 5000 && campaigns[0]?.effectiveStatus === 'ACTIVE',
+  JSON.stringify(campaigns[0])
+);
+
+// ---------------------------------------------------------- harness HTTP
+interface Captured { status: number; headers: Record<string, string | string[]>; json: any }
+function makeRes(): { res: any; cap: Captured } {
+  const cap: Captured = { status: 200, headers: {}, json: null };
+  const res: any = {
+    status(code: number) { cap.status = code; return res; },
+    setHeader(name: string, value: string | string[]) { cap.headers[name] = value; },
+    json(data: unknown) { cap.json = data; },
+    end() { /* noop */ }
+  };
+  return { res, cap };
+}
+async function callApi(method: string, url: string, body?: unknown, cookie = '', headers: Record<string, string> = {}): Promise<Captured> {
+  const { res, cap } = makeRes();
+  const req: any = { method, headers: { host: 'localhost:3000', cookie, ...headers }, url, body };
+  await handleDashboardApi(req, res);
+  return cap;
+}
+
+const loginCap = await callApi('POST', '/api/auth/login', {
+  email: 'mulder.ia23@gmail.com',
+  password: process.env.DASHBOARD_PASSWORD
+});
+const session = String(
+  (Array.isArray(loginCap.headers['Set-Cookie']) ? loginCap.headers['Set-Cookie'][0] : loginCap.headers['Set-Cookie']) ?? ''
+).split(';')[0];
+check('login local OK', loginCap.status === 200 && session.startsWith('va_session='));
+
+// ------------------------------------------- conexão + linhas sincronizadas
+await db.insert(schema.metaConnections).values({
+  platform: 'meta',
+  adAccountId: 'act_555',
+  accessToken: 'TOKEN_FAKE_SOMENTE_PARA_TESTE',
+  accountName: 'Leandro Siqueira',
+  status: 'conectada',
+  authType: 'oauth',
+  profileName: 'Leandro Siqueira',
+  lastSyncAt: new Date()
+});
+const today = new Date();
+const [adsetRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'adset', accountName: 'AD4', campaignName: 'trauma',
+  adsetName: 'conjunto-trauma', date: today, status: 'ativo',
+  metaId: '9001', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 1000, budgetCents: 3000, impressions: 100, clicks: 10
+}).returning();
+const [campaignRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'campaign', accountName: 'AD4', campaignName: 'campanha-cbo',
+  date: today, status: 'ativo',
+  metaId: '9002', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 2000, budgetCents: 5000, impressions: 200, clicks: 20
+}).returning();
+
+// ---------------------------------------------------------- pausar de verdade
+graphCalls.length = 0;
+const pauseCap = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id], action: 'pausar' }, session);
+check('bulk pausar → 200 ok', pauseCap.status === 200 && pauseCap.json?.ok === true, JSON.stringify(pauseCap.json));
+check(
+  'POST status=PAUSED foi para a Graph (token no corpo, não na URL)',
+  graphCalls.some((c) => c.method === 'POST' && c.url.includes('/9001') && c.body.includes('status=PAUSED') && !c.url.includes('access_token')),
+  JSON.stringify(graphCalls)
+);
+check('objeto ficou PAUSED na Meta (mock)', metaObjects['9001'].effective_status === 'PAUSED');
+const [adsetAfter] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, adsetRow.id));
+check('linha local atualizada: pausado + effective_status', adsetAfter.status === 'pausado' && adsetAfter.effectiveStatus === 'PAUSED');
+
+// ---------------------------------------------------------- dobrar orçamento
+const doubleCap = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id], action: 'aumentar_orcamento', valueCents: 3000 }, session);
+check('bulk aumentar orçamento → ok', doubleCap.status === 200 && doubleCap.json?.results?.[0]?.budgetCents === 6000, JSON.stringify(doubleCap.json));
+check('daily_budget=6000 chegou na Meta (centavos)', metaObjects['9001'].daily_budget === '6000');
+const [adsetBudget] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, adsetRow.id));
+check('orçamento local confirmado = 6000', adsetBudget.budgetCents === 6000);
+
+// definir orçamento na campanha CBO
+const setCap = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'definir_orcamento', valueCents: 10000 }, session);
+check('definir orçamento CBO → 10000 na Meta', setCap.json?.ok === true && metaObjects['9002'].daily_budget === '10000');
+
+// diminuir até zero é recusado sem tocar na Meta
+const zeroCap = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id], action: 'diminuir_orcamento', valueCents: 6000 }, session);
+check('diminuir até zero → erro e Meta intacta', zeroCap.status === 400 && metaObjects['9001'].daily_budget === '6000', `status=${zeroCap.status}`);
+
+// ---------------------------------------------------------- log visível
+const logCap = await callApi('GET', '/api/meta/action-log', undefined, session);
+const log = logCap.json?.log ?? [];
+check('log tem pausar/aumentar/definir/erro', log.length >= 4 && log.some((l: any) => l.action === 'pausar' && l.status === 'ok') && log.some((l: any) => l.status === 'erro'), JSON.stringify(log.map((l: any) => [l.action, l.status])));
+check('log guarda antes/depois do orçamento', log.some((l: any) => l.action === 'aumentar_orcamento' && l.beforeValue === '3000' && l.afterValue === '6000'));
+
+// ------------------------------------------- cron-sync: auth + trava 15 min
+const cronNoAuth = await callApi('GET', '/api/meta/cron-sync');
+check('cron-sync sem cara de cron → 401', cronNoAuth.status === 401, `status=${cronNoAuth.status}`);
+const cronRecent = await callApi('GET', '/api/meta/cron-sync', undefined, '', { 'user-agent': 'vercel-cron/1.0' });
+check('cron-sync com sync recente → pula (trava 15 min)', cronRecent.status === 200 && cronRecent.json?.skipped === true, JSON.stringify(cronRecent.json));
+
+// ------------------------------------------- auto-sync ao abrir: trava 10 min
+const autoCap = await callApi('POST', '/api/meta/sync', { auto: true }, session);
+check('sync auto com sync recente → pula (trava 10 min)', autoCap.status === 200 && autoCap.json?.skipped === true, JSON.stringify(autoCap.json));
+
+// ------------------------------------------- /platform expõe meta_id/orçamento
+const platCap = await callApi('GET', '/api/platform?platform=meta&level=adset', undefined, session);
+const prow = (platCap.json?.rows ?? []).find((r: any) => r.metaId === '9001');
+check('/platform devolve metaId + budgetCents + effectiveStatus', !!prow && prow.budgetCents === 6000 && prow.effectiveStatus === 'PAUSED', JSON.stringify(prow));
+
+console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} TESTE(S) FALHARAM`);
+process.exit(failures === 0 ? 0 : 1);

@@ -19,6 +19,15 @@ export function sendJson(res: ResLike, status: number, data: unknown): void {
   res.json(data);
 }
 
+// Redirecionamento 302 (ex.: volta do OAuth para o painel). `cookie` é um
+// header Set-Cookie opcional (ex.: limpar o cookie de state).
+export function sendRedirect(res: ResLike, location: string, cookie?: string): void {
+  res.status(302);
+  if (cookie) res.setHeader('Set-Cookie', cookie);
+  res.setHeader('Location', location);
+  res.end();
+}
+
 export function sendError(res: ResLike, status: number, message: string): void {
   sendJson(res, status, { ok: false, error: message });
 }

@@ -1,10 +1,10 @@
 // API do painel Venda Ativa (dashboard).
 // Todas as rotas exigem login, exceto /auth/login, /auth/logout e /health.
 // O webhook da Wiapy é uma função separada (api/webhooks/wiapy.ts) e é público.
-import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { getDb, seedIfEmpty, type DB } from './db/client.js';
 import * as schema from './db/schema.js';
-import { enrichOrder, summarize, clampFunnel, campaignMetrics as calcCampaignMetrics } from './lib/metrics.js';
+import { enrichOrder, summarize, campaignMetrics as calcCampaignMetrics, metaFunnel, hourDistribution } from './lib/metrics.js';
 import {
   isAuthenticated,
   verifyPassword,
@@ -13,17 +13,31 @@ import {
   clearSessionCookieHeader
 } from './lib/auth.js';
 import { sendPurchaseToMeta, pixelSnippet } from './lib/capi.js';
-import { sendJson, sendError, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
+import { sendJson, sendError, sendRedirect, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
 import {
   MetaApiError,
   normalizeAdAccountId,
+  accountStatusLabel,
   realMetaClient,
   syncMetaAds
 } from './lib/metaAds.js';
+import {
+  getMetaAppConfig,
+  buildOAuthStartUrl,
+  oauthRedirectUri,
+  makeOAuthState,
+  oauthStateCookieHeader,
+  clearOAuthStateCookieHeader,
+  readOAuthStateCookie,
+  statesMatch,
+  exchangeCodeForToken,
+  exchangeForLongLivedToken,
+  tokenExpiryInfo
+} from './lib/metaOAuth.js';
 
 type Handler = (db: DB, req: ReqLike, res: ResLike, params: Record<string, string>) => Promise<void>;
 
-const PUBLIC_PATHS = new Set(['/auth/login', '/auth/logout', '/health']);
+const PUBLIC_PATHS = new Set(['/auth/login', '/auth/logout', '/health', '/meta/oauth/callback', '/meta/cron-sync']);
 
 function parseDate(s: string | null, fallback: Date): Date {
   if (!s) return fallback;
@@ -175,7 +189,7 @@ route('POST', '/auth/change-password', async (db, req, res) => {
 });
 
 route('GET', '/health', async (_db, _req, res) => {
-  return sendJson(res, 200, { ok: true, service: 'venda-ativa', time: new Date().toISOString() });
+  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'fase2-meta-control', time: new Date().toISOString() });
 });
 
 // ------------------------------------------------------------------ resumo
@@ -212,20 +226,23 @@ route('GET', '/summary', async (db, req, res) => {
   const expensesCents = expenseRows.reduce((s, e) => s + e.amountCents, 0);
   const summary = summarize({ orders: enriched, spendCents, expensesCents });
 
-  // Funil (contagem de eventos no período, nunca invertido)
+  // Funil (contagem de eventos no período, valores brutos, sem forçar
+  // decrescente: a página do galinheiro não tem carrinho — AddToCart é 0 por
+  // desenho — e travar o IC e o Purchase pelo AddToCart zeraria os dois
+  // mesmo com vendas reais. O funil do Resumo mostra os números como são.)
   const eventRows = await db
     .select({ name: schema.pixelEvents.eventName, n: sql<number>`count(*)` })
     .from(schema.pixelEvents)
     .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
     .groupBy(schema.pixelEvents.eventName);
   const count = (n: string) => Number(eventRows.find((r) => r.name === n)?.n ?? 0);
-  const funnel = clampFunnel({
+  const funnel = {
     pageView: count('PageView'),
     viewContent: count('ViewContent'),
     addToCart: count('AddToCart'),
     initiateCheckout: count('InitiateCheckout'),
     purchase: count('Purchase')
-  });
+  };
 
   // Vendas por produto / fonte / pagamento (só aprovadas)
   const approved = orderRows.filter((o) => o.status === 'aprovada');
@@ -253,6 +270,45 @@ route('GET', '/summary', async (db, req, res) => {
     .where(and(gte(schema.goals.date, from), lte(schema.goals.date, to)))
     .orderBy(asc(schema.goals.date));
 
+  // ---- dados novos do Resumo (modelo UTMify) ----
+  // Vendas pendentes (valor bruto) e taxas das vendas aprovadas.
+  const pendingEnriched = enriched.filter((o) => o.status === 'pendente');
+  const pendingCents = pendingEnriched.reduce((s, o) => s + o.grossCents, 0);
+  const approvedEnriched = enriched.filter((o) => o.status === 'aprovada');
+  // Taxas = taxa do gateway + taxa da forma de pagamento, das aprovadas.
+  const feesCents = approvedEnriched.reduce((s, o) => s + o.gatewayFeeCents + o.methodFeeCents, 0);
+  // Imposto Meta Ads: sem fonte na Meta para isso — R$ 0, nunca inventado.
+  const metaAdsTaxCents = 0;
+  const totalOrders = orderRows.length;
+  const refundPct = totalOrders > 0 ? (summary.salesRefunded / totalOrders) * 100 : null;
+  const chargebackPct = totalOrders > 0 ? (summary.salesChargeback / totalOrders) * 100 : null;
+  // Vendas por hora (00h–23h, fuso de Brasília), só aprovadas.
+  const salesByHour = hourDistribution(approved.map((o) => o.createdAt));
+
+  // Funil de Conversão (Meta Ads): Cliques (Meta) → PageView → ICs →
+  // Vendas Inic. → Vendas Apr. Percentuais sobre os Cliques. Vendas Inic.
+  // pode ser maior que os ICs — esperado, não é erro.
+  const metricRows = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(
+      and(
+        eq(schema.campaignMetrics.platform, 'meta'),
+        gte(schema.campaignMetrics.date, from),
+        lte(schema.campaignMetrics.date, to)
+      )
+    );
+  const campaignLevel = metricRows.filter((r) => r.level === 'campaign');
+  const clickRows = campaignLevel.length > 0 ? campaignLevel : metricRows.filter((r) => r.level === 'account');
+  const metaClicks = clickRows.reduce((s, r) => s + r.clicks, 0);
+  const metaAdsFunnel = metaFunnel({
+    clicks: metaClicks,
+    pageView: funnel.pageView,
+    initiateCheckout: funnel.initiateCheckout,
+    ordersCreated: totalOrders,
+    ordersApproved: summary.salesApproved
+  });
+
   return sendJson(res, 200, {
     ok: true,
     summary,
@@ -261,7 +317,14 @@ route('GET', '/summary', async (db, req, res) => {
     bySource: byKey((o) => o.utmSource || o.src),
     byPayment: byKey((o) => o.paymentType),
     noUtmSales: noUtm,
-    goals: goalRows
+    goals: goalRows,
+    pendingCents,
+    feesCents,
+    metaAdsTaxCents,
+    refundPct,
+    chargebackPct,
+    salesByHour,
+    metaFunnel: metaAdsFunnel
   });
 });
 
@@ -561,6 +624,11 @@ route('GET', '/platform', async (db, req, res) => {
     const netCents = enriched.reduce((s, o) => s + o.netCents, 0);
     return {
       id: g.row.id,
+      level,
+      metaId: g.row.metaId,
+      metaAccountId: g.row.metaAccountId,
+      effectiveStatus: g.row.effectiveStatus,
+      budgetCents: g.row.budgetCents,
       accountName: g.row.accountName,
       campaignName: g.row.campaignName,
       adsetName: g.row.adsetName,
@@ -586,7 +654,33 @@ route('GET', '/platform', async (db, req, res) => {
     };
   });
   out.sort((a, b) => b.profitCents - a.profitCents);
-  return sendJson(res, 200, { ok: true, rows: out });
+
+  // Vendas aprovadas sem utm_campaign: não dá para saber de qual anúncio vieram.
+  const untrackedSales = orders.filter((o) => o.status === 'aprovada' && !o.utmCampaign).length;
+
+  // PageViews do período (para o CPV = gasto / PageView da tela Meta).
+  const [pv] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(schema.pixelEvents)
+    .where(
+      and(
+        eq(schema.pixelEvents.eventName, 'PageView'),
+        gte(schema.pixelEvents.occurredAt, from),
+        lte(schema.pixelEvents.occurredAt, to)
+      )
+    );
+  const pageViews = Number(pv?.n ?? 0);
+
+  // Produto de cada campanha (primeiro pedido aprovado com aquela utm_campaign),
+  // para o filtro de Produto da tela Meta.
+  const campaignProducts: Record<string, string> = {};
+  for (const o of orders) {
+    if (o.status === 'aprovada' && o.utmCampaign && !campaignProducts[o.utmCampaign]) {
+      campaignProducts[o.utmCampaign] = o.product;
+    }
+  }
+
+  return sendJson(res, 200, { ok: true, rows: out, untrackedSales, pageViews, campaignProducts });
 });
 
 route('POST', '/platform/spend', async (db, req, res) => {
@@ -671,35 +765,185 @@ route('POST', '/platform/spend', async (db, req, res) => {
   return sendJson(res, 200, { ok: true, row });
 });
 
+// Ações em massa da tela de plataforma. Para linhas da Meta com meta_id
+// (campanha/conjunto/anúncio vindos do sync), a ação chama a Graph API de
+// verdade (Fase 2): pausar/ativar e orçamento diário, com confirmação
+// relendo o objeto e log em meta_action_log. Linhas manuais/demo e de
+// outras plataformas continuam locais, como antes.
 route('POST', '/platform/bulk', async (db, req, res) => {
   const b = (req.body ?? {}) as { ids?: number[]; action?: string; valueCents?: number };
-  const ids = (b.ids ?? []).map(Number);
+  const ids = [...new Set((b.ids ?? []).map(Number).filter((n) => Number.isFinite(n) && n > 0))];
   const action = String(b.action ?? '');
+  const ACTIONS = ['ativar', 'pausar', 'aumentar_orcamento', 'diminuir_orcamento', 'definir_orcamento'];
   if (ids.length === 0) return sendError(res, 400, 'Nenhuma linha selecionada.');
-  if (action === 'ativar' || action === 'pausar') {
-    for (const id of ids) {
+  if (!ACTIONS.includes(action)) return sendError(res, 400, 'Ação inválida.');
+  const value = Math.round(Number(b.valueCents ?? 0));
+  const isBudget = action.includes('orcamento');
+  if (isBudget && action !== 'definir_orcamento' && value <= 0) {
+    return sendError(res, 400, 'Informe o valor do orçamento (maior que zero).');
+  }
+
+  const rows: Array<typeof schema.campaignMetrics.$inferSelect> = [];
+  for (const id of ids) {
+    const [row] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, id)).limit(1);
+    if (row) rows.push(row);
+  }
+  if (rows.length === 0) return sendError(res, 404, 'Linhas não encontradas. Atualize a tela.');
+
+  const metaRows = rows.filter((r) => r.platform === 'meta' && r.metaId && !r.isDemo);
+  const localRows = rows.filter((r) => !metaRows.includes(r));
+
+  interface BulkResult {
+    id: number;
+    metaId: string;
+    name: string;
+    ok: boolean;
+    error?: string;
+    status?: string;
+    effectiveStatus?: string;
+    budgetCents?: number;
+  }
+  const results: BulkResult[] = [];
+  const nameOf = (r: (typeof rows)[number]) =>
+    r.level === 'campaign' ? r.campaignName : r.level === 'adset' ? r.adsetName : r.adName;
+
+  if (metaRows.length > 0) {
+    const conn = await loadMetaConnection(db);
+    if (!conn || !conn.accessToken) {
+      return sendError(
+        res,
+        400,
+        'Nenhum perfil da Meta conectado. Conecte em Integrações → Meta Ads para pausar/ativar e editar orçamento de verdade.'
+      );
+    }
+    // Um objeto da Meta pode ter várias linhas (uma por dia): age uma vez só.
+    const byMetaId = new Map<string, (typeof rows)[number]>();
+    for (const r of metaRows) if (!byMetaId.has(r.metaId)) byMetaId.set(r.metaId, r);
+
+    for (const [metaId, row] of byMetaId) {
+      const name = nameOf(row);
+      try {
+        let before = '';
+        let after = '';
+        let state;
+        if (action === 'ativar' || action === 'pausar') {
+          before = row.effectiveStatus || row.status;
+          state = await realMetaClient.updateStatus(
+            conn.accessToken,
+            metaId,
+            action === 'ativar' ? 'ACTIVE' : 'PAUSED'
+          );
+          after = state.effectiveStatus || state.status;
+        } else {
+          // Orçamento: relê o valor atual na Meta antes de somar/subtrair,
+          // para não dobrar em cima de número velho do painel.
+          const current = await realMetaClient.getObjectState(conn.accessToken, metaId);
+          const currentBudget = current.dailyBudgetCents || row.budgetCents;
+          const next =
+            action === 'definir_orcamento'
+              ? value
+              : action === 'aumentar_orcamento'
+                ? currentBudget + value
+                : currentBudget - value;
+          if (next <= 0) {
+            throw new Error(
+              `Orçamento resultante seria ${next} centavos — a Meta exige valor maior que zero. Nada foi alterado.`
+            );
+          }
+          before = String(currentBudget);
+          state = await realMetaClient.updateDailyBudget(conn.accessToken, metaId, next);
+          after = String(state.dailyBudgetCents);
+        }
+        const panelStatus =
+          (state.effectiveStatus || state.status).toUpperCase() === 'ACTIVE' ? 'ativo' : 'pausado';
+        // Atualiza todas as linhas locais desse objeto (todos os dias).
+        await db
+          .update(schema.campaignMetrics)
+          .set({
+            status: panelStatus,
+            effectiveStatus: state.effectiveStatus,
+            budgetCents: state.dailyBudgetCents || state.lifetimeBudgetCents || row.budgetCents
+          })
+          .where(eq(schema.campaignMetrics.metaId, metaId));
+        await db.insert(schema.metaActionLog).values({
+          action,
+          level: row.level,
+          metaId,
+          name: state.name || name,
+          beforeValue: before,
+          afterValue: after,
+          status: 'ok',
+          detail: 'Confirmado relendo o objeto na Meta.'
+        });
+        results.push({
+          id: row.id,
+          metaId,
+          name: state.name || name,
+          ok: true,
+          status: panelStatus,
+          effectiveStatus: state.effectiveStatus,
+          budgetCents: state.dailyBudgetCents
+        });
+      } catch (e) {
+        const message = (e as Error).message;
+        if (e instanceof MetaApiError && e.code === 190) {
+          await db
+            .update(schema.metaConnections)
+            .set({ status: 'desconectada' })
+            .where(eq(schema.metaConnections.id, conn.id));
+        }
+        await db.insert(schema.metaActionLog).values({
+          action,
+          level: row.level,
+          metaId,
+          name,
+          beforeValue: '',
+          afterValue: '',
+          status: 'erro',
+          detail: message
+        });
+        results.push({ id: row.id, metaId, name, ok: false, error: message });
+      }
+    }
+  }
+
+  // Linhas locais (manual/demo/TikTok/Kwai): comportamento antigo, só painel.
+  for (const row of localRows) {
+    if (action === 'ativar' || action === 'pausar') {
       await db
         .update(schema.campaignMetrics)
         .set({ status: action === 'ativar' ? 'ativo' : 'pausado' })
-        .where(eq(schema.campaignMetrics.id, id));
-    }
-  } else if (action === 'aumentar_orcamento' || action === 'diminuir_orcamento' || action === 'definir_orcamento') {
-    const value = Number(b.valueCents ?? 0);
-    for (const id of ids) {
-      const [row] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, id)).limit(1);
-      if (!row) continue;
+        .where(eq(schema.campaignMetrics.id, row.id));
+    } else {
       const next =
         action === 'definir_orcamento'
           ? value
           : action === 'aumentar_orcamento'
             ? row.budgetCents + value
             : Math.max(0, row.budgetCents - value);
-      await db.update(schema.campaignMetrics).set({ budgetCents: next }).where(eq(schema.campaignMetrics.id, id));
+      await db
+        .update(schema.campaignMetrics)
+        .set({ budgetCents: next })
+        .where(eq(schema.campaignMetrics.id, row.id));
     }
-  } else {
-    return sendError(res, 400, 'Ação inválida.');
+    results.push({ id: row.id, metaId: row.metaId, name: nameOf(row), ok: true });
   }
-  return sendJson(res, 200, { ok: true, updated: ids.length });
+
+  const okCount = results.filter((r) => r.ok).length;
+  if (okCount === 0) {
+    return sendError(res, 400, results[0]?.error || 'Nenhuma ação foi aplicada.');
+  }
+  return sendJson(res, 200, { ok: true, updated: okCount, results });
+});
+
+// Log visível das ações feitas na Meta pelo painel (mais recentes primeiro).
+route('GET', '/meta/action-log', async (db, _req, res) => {
+  const rows = await db
+    .select()
+    .from(schema.metaActionLog)
+    .orderBy(desc(schema.metaActionLog.id))
+    .limit(50);
+  return sendJson(res, 200, { ok: true, log: rows });
 });
 
 route('DELETE', '/platform/rows', async (db, req, res) => {
@@ -919,23 +1163,271 @@ route('GET', '/pixels/:id/snippet', async (db, _req, res, params) => {
 });
 
 // ------------------------------------------------- Meta Ads (Gerenciador)
-// Conexão por token com a Marketing API (Graph API v21.0). O token NUNCA
-// aparece em resposta, log ou erro — só o flag accessTokenSet.
-function publicMetaConnection(c: typeof schema.metaConnections.$inferSelect) {
-  const { accessToken, ...rest } = c;
-  void accessToken;
-  return { ...rest, accessTokenSet: c.accessToken.length > 0 };
+// Conexão em nível de PERFIL do Facebook (modelo UTMify): o usuário autoriza
+// com o login do Facebook ("Adicionar perfil") e liga/desliga cada conta de
+// anúncio com um interruptor; o sync puxa as campanhas de TODAS as contas
+// ligadas. O token (OAuth de longa duração ou manual de usuário do sistema)
+// fica guardado só no banco e NUNCA aparece em resposta, log ou erro — só o
+// flag accessTokenSet e a validade (expiresAt).
+//
+// REGRA DE HONESTIDADE: o status "conectada" vem SOMENTE de meta_connections
+// (conexão real com token). Registros manuais digitados à mão na tela
+// Integrações (ad_accounts source='manual', ex.: o antigo "Galinheiro [AD4]")
+// nunca entram no sync e nunca aparecem como conectados — eles continuam no
+// banco (o Marcos decide se remove), mas a tela não mente sobre eles.
+
+interface PublicMetaAccount {
+  id: number;
+  accountId: string;
+  name: string;
+  metaStatus: string;
+  enabled: boolean;
+  status: string;
 }
 
-route('GET', '/meta/connection', async (db, _req, res) => {
+// Contas vindas da conexão real com o Gerenciador (source='meta').
+// Registros manuais (source='manual') ficam de fora — não há token para eles.
+async function metaAccountsOf(db: DB): Promise<PublicMetaAccount[]> {
+  const rows = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.source, 'meta')))
+    .orderBy(asc(schema.adAccounts.id));
+  return rows.map((r) => ({
+    id: r.id,
+    accountId: r.accountId,
+    name: r.name,
+    metaStatus: r.metaStatus,
+    enabled: r.enabled,
+    status: r.status
+  }));
+}
+
+function publicMetaConnection(
+  c: typeof schema.metaConnections.$inferSelect,
+  accounts: PublicMetaAccount[]
+) {
+  const { accessToken, ...rest } = c;
+  void accessToken;
+  return {
+    ...rest,
+    accessTokenSet: c.accessToken.length > 0,
+    ...tokenExpiryInfo(c.tokenExpiresAt),
+    accounts
+  };
+}
+
+async function loadMetaConnection(db: DB) {
   const [conn] = await db
     .select()
     .from(schema.metaConnections)
     .where(eq(schema.metaConnections.platform, 'meta'))
     .limit(1);
-  return sendJson(res, 200, { ok: true, connection: conn ? publicMetaConnection(conn) : null });
+  return conn ?? null;
+}
+
+// Espelha uma conta da Meta em ad_accounts (upsert por accountId).
+// Contas novas entram desligadas, exceto quando o perfil tem uma só conta
+// (nesse caso ela já nasce ligada). Contas que já existem mantêm o
+// interruptor como o usuário deixou.
+async function upsertMetaAccount(
+  db: DB,
+  account: { id: string; name: string; accountStatus: number },
+  onlyAccount: boolean
+): Promise<void> {
+  const accountId = normalizeAdAccountId(account.id);
+  const metaStatus = accountStatusLabel(account.accountStatus);
+  const [existing] = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(
+      and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, accountId))
+    )
+    .limit(1);
+  if (existing) {
+    await db
+      .update(schema.adAccounts)
+      .set({ name: account.name, metaStatus, source: 'meta', status: 'conectada' })
+      .where(eq(schema.adAccounts.id, existing.id));
+  } else {
+    await db.insert(schema.adAccounts).values({
+      platform: 'meta',
+      name: account.name,
+      accountId,
+      status: 'conectada',
+      source: 'meta',
+      enabled: onlyAccount,
+      metaStatus
+    });
+  }
+}
+
+route('GET', '/meta/connection', async (db, _req, res) => {
+  const conn = await loadMetaConnection(db);
+  if (!conn) return sendJson(res, 200, { ok: true, connection: null });
+  const accounts = await metaAccountsOf(db);
+  return sendJson(res, 200, { ok: true, connection: publicMetaConnection(conn, accounts) });
 });
 
+// ------------------------------------------------------- OAuth (Facebook)
+// GET /meta/oauth/start — abre o login do Facebook (requer login no painel).
+// GET /meta/oauth/callback — volta do Facebook (pública, verificada por state).
+route('GET', '/meta/oauth/start', async (db, req, res) => {
+  void db;
+  let url: string;
+  let state: string;
+  try {
+    const origin = getOrigin(req);
+    if (!origin) throw new Error('Não foi possível determinar o endereço do painel.');
+    state = makeOAuthState();
+    url = buildOAuthStartUrl(origin, state);
+  } catch (e) {
+    return sendError(res, 400, (e as Error).message);
+  }
+  return sendRedirect(res, url, oauthStateCookieHeader(state));
+});
+
+route('GET', '/meta/oauth/callback', async (db, req, res) => {
+  const origin = getOrigin(req) || 'https://venda-ativa-standalone.vercel.app';
+  const fail = (motivo: string) => {
+    const m = encodeURIComponent(String(motivo).slice(0, 120));
+    return sendRedirect(res, `/?meta=erro&motivo=${m}`, clearOAuthStateCookieHeader());
+  };
+  try {
+    const q = queryParams(req.url);
+    const fbError = q.get('error');
+    if (fbError) {
+      return fail(q.get('error_description') || 'Autorização negada no Facebook.');
+    }
+    const code = q.get('code');
+    const state = q.get('state');
+    if (!code) return fail('O Facebook não devolveu o código de autorização.');
+    if (!statesMatch(readOAuthStateCookie(req), state)) {
+      return fail('Sessão de login expirada ou inválida. Clique em "Adicionar perfil" novamente.');
+    }
+    const redirectUri = oauthRedirectUri(origin);
+    const short = await exchangeCodeForToken(code, redirectUri);
+    const long = await exchangeForLongLivedToken(short.accessToken);
+    const profile = await realMetaClient.fetchProfile(long.accessToken);
+    const accounts = await realMetaClient.listAdAccounts(long.accessToken);
+    const expiresAt = long.expiresInSeconds
+      ? new Date(Date.now() + long.expiresInSeconds * 1000)
+      : null;
+
+    const existing = await loadMetaConnection(db);
+    const singleAccount = accounts.length === 1;
+    const values = {
+      platform: 'meta',
+      adAccountId: singleAccount ? normalizeAdAccountId(accounts[0].id) : '',
+      accessToken: long.accessToken,
+      accountName: profile.name,
+      status: 'conectada',
+      lastSyncAt: null as Date | null,
+      facebookUserId: profile.id,
+      profileName: profile.name,
+      tokenExpiresAt: expiresAt,
+      authType: 'oauth'
+    };
+    if (existing) {
+      await db
+        .update(schema.metaConnections)
+        .set(values)
+        .where(eq(schema.metaConnections.id, existing.id));
+    } else {
+      await db.insert(schema.metaConnections).values(values);
+    }
+    for (const a of accounts) await upsertMetaAccount(db, a, singleAccount);
+    return sendRedirect(res, '/?meta=conectado', clearOAuthStateCookieHeader());
+  } catch (e) {
+    return fail((e as Error).message || 'Falha ao conectar com o Facebook.');
+  }
+});
+
+// Lista TODAS as contas do perfil (ao vivo, da Meta) com o interruptor de cada uma.
+route('GET', '/meta/accounts', async (db, _req, res) => {
+  const conn = await loadMetaConnection(db);
+  if (!conn || !conn.accessToken) {
+    return sendError(res, 400, 'Nenhum perfil conectado. Clique em "Adicionar perfil" em Integrações → Meta Ads.');
+  }
+  let accounts;
+  try {
+    accounts = await realMetaClient.listAdAccounts(conn.accessToken);
+  } catch (e) {
+    if (e instanceof MetaApiError && e.code === 190) {
+      await db
+        .update(schema.metaConnections)
+        .set({ status: 'desconectada' })
+        .where(eq(schema.metaConnections.id, conn.id));
+      return sendError(res, 400, 'Token expirado ou revogado (erro 190 da Meta). Clique em "Reconectar" e autorize novamente.');
+    }
+    return sendError(res, 400, (e as Error).message);
+  }
+  const singleAccount = accounts.length === 1;
+  for (const a of accounts) await upsertMetaAccount(db, a, singleAccount);
+  return sendJson(res, 200, { ok: true, accounts: await metaAccountsOf(db) });
+});
+
+// Liga/desliga UMA conta (interruptor da lista "Contas de Anúncio (Meta)").
+route('POST', '/meta/accounts/toggle', async (db, req, res) => {
+  const b = (req.body ?? {}) as { accountId?: string; enabled?: boolean };
+  let accountId: string;
+  try {
+    accountId = normalizeAdAccountId(String(b.accountId ?? ''));
+  } catch {
+    return sendError(res, 400, 'Informe o ID da conta de anúncio.');
+  }
+  const [row] = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(
+      and(
+        eq(schema.adAccounts.platform, 'meta'),
+        eq(schema.adAccounts.source, 'meta'),
+        eq(schema.adAccounts.accountId, accountId)
+      )
+    )
+    .limit(1);
+  if (!row) {
+    return sendError(res, 404, 'Conta não encontrada na conexão Meta. Clique em "Atualizar lista" para buscar as contas do perfil.');
+  }
+  const [updated] = await db
+    .update(schema.adAccounts)
+    .set({ enabled: b.enabled === true })
+    .where(eq(schema.adAccounts.id, row.id))
+    .returning();
+  return sendJson(res, 200, {
+    ok: true,
+    account: {
+      id: updated.id,
+      accountId: updated.accountId,
+      name: updated.name,
+      metaStatus: updated.metaStatus,
+      enabled: updated.enabled,
+      status: updated.status
+    }
+  });
+});
+
+// Liga/desliga TODAS as contas de uma vez ("Ativar todas").
+route('POST', '/meta/accounts/enable-all', async (db, req, res) => {
+  const b = (req.body ?? {}) as { enabled?: boolean };
+  const enabled = b.enabled === true;
+  const rows = await db
+    .select({ id: schema.adAccounts.id })
+    .from(schema.adAccounts)
+    .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.source, 'meta')));
+  if (rows.length > 0) {
+    await db
+      .update(schema.adAccounts)
+      .set({ enabled })
+      .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.source, 'meta')));
+  }
+  return sendJson(res, 200, { ok: true, updated: rows.length, enabled });
+});
+
+// ------------------------------------------------- conexão manual (token)
+// Alternativa ao OAuth: token de usuário do sistema (sem expiração).
+// Continua validando o token na Meta antes de salvar.
 route('POST', '/meta/connection', async (db, req, res) => {
   const b = (req.body ?? {}) as { accessToken?: string; adAccountId?: string };
   const token = String(b.accessToken ?? '').trim();
@@ -954,25 +1446,31 @@ route('POST', '/meta/connection', async (db, req, res) => {
   } catch (e) {
     return sendError(res, 400, (e as Error).message);
   }
-  const [existing] = await db
-    .select()
-    .from(schema.metaConnections)
-    .where(eq(schema.metaConnections.platform, 'meta'))
-    .limit(1);
+  const existing = await loadMetaConnection(db);
+  const values = {
+    platform: 'meta',
+    adAccountId,
+    accessToken: token,
+    accountName,
+    status: 'conectada',
+    lastSyncAt: null as Date | null,
+    facebookUserId: '',
+    profileName: '',
+    tokenExpiresAt: null as Date | null,
+    authType: 'manual'
+  };
   let conn: typeof schema.metaConnections.$inferSelect;
   if (existing) {
     [conn] = await db
       .update(schema.metaConnections)
-      .set({ adAccountId, accessToken: token, accountName, status: 'conectada', lastSyncAt: null })
+      .set(values)
       .where(eq(schema.metaConnections.id, existing.id))
       .returning();
   } else {
-    [conn] = await db
-      .insert(schema.metaConnections)
-      .values({ platform: 'meta', adAccountId, accessToken: token, accountName, status: 'conectada' })
-      .returning();
+    [conn] = await db.insert(schema.metaConnections).values(values).returning();
   }
-  // Espelha a conta na lista manual de contas de anúncios (Integrações).
+  // Espelha a conta como vinda da conexão real — e desliga as demais contas
+  // da conexão anterior: o token manual só cobre esta conta.
   const [acc] = await db
     .select()
     .from(schema.adAccounts)
@@ -983,26 +1481,73 @@ route('POST', '/meta/connection', async (db, req, res) => {
   if (acc) {
     await db
       .update(schema.adAccounts)
-      .set({ name: accountName, status: 'conectada' })
+      .set({ name: accountName, status: 'conectada', source: 'meta', enabled: true, metaStatus: '' })
       .where(eq(schema.adAccounts.id, acc.id));
   } else {
-    await db
-      .insert(schema.adAccounts)
-      .values({ platform: 'meta', name: accountName, accountId: adAccountId, status: 'conectada' });
+    await db.insert(schema.adAccounts).values({
+      platform: 'meta',
+      name: accountName,
+      accountId: adAccountId,
+      status: 'conectada',
+      source: 'meta',
+      enabled: true,
+      metaStatus: ''
+    });
   }
-  return sendJson(res, 200, { ok: true, connection: publicMetaConnection(conn) });
+  await db
+    .update(schema.adAccounts)
+    .set({ enabled: false })
+    .where(
+      and(
+        eq(schema.adAccounts.platform, 'meta'),
+        eq(schema.adAccounts.source, 'meta'),
+        ne(schema.adAccounts.accountId, adAccountId)
+      )
+    );
+  return sendJson(res, 200, { ok: true, connection: publicMetaConnection(conn, await metaAccountsOf(db)) });
 });
 
 route('POST', '/meta/connection/test', async (db, _req, res) => {
-  const [conn] = await db
-    .select()
-    .from(schema.metaConnections)
-    .where(eq(schema.metaConnections.platform, 'meta'))
-    .limit(1);
+  const conn = await loadMetaConnection(db);
   if (!conn || !conn.accessToken) {
     return sendError(res, 400, 'Nenhuma conexão com o Meta Ads salva. Conecte primeiro.');
   }
   try {
+    if (conn.authType === 'oauth') {
+      // Valida o token pelo perfil; depois testa a primeira conta ligada.
+      const profile = await realMetaClient.fetchProfile(conn.accessToken);
+      if (profile.name !== conn.profileName) {
+        await db
+          .update(schema.metaConnections)
+          .set({ profileName: profile.name, accountName: profile.name })
+          .where(eq(schema.metaConnections.id, conn.id));
+      }
+      const [first] = await db
+        .select()
+        .from(schema.adAccounts)
+        .where(
+          and(
+            eq(schema.adAccounts.platform, 'meta'),
+            eq(schema.adAccounts.source, 'meta'),
+            eq(schema.adAccounts.enabled, true)
+          )
+        )
+        .orderBy(asc(schema.adAccounts.id))
+        .limit(1);
+      if (first) {
+        const test = await realMetaClient.testConnection(conn.accessToken, first.accountId);
+        await db
+          .update(schema.metaConnections)
+          .set({ status: 'conectada' })
+          .where(eq(schema.metaConnections.id, conn.id));
+        return sendJson(res, 200, { ok: true, accountName: test.accountName, accountStatus: test.accountStatus });
+      }
+      await db
+        .update(schema.metaConnections)
+        .set({ status: 'conectada' })
+        .where(eq(schema.metaConnections.id, conn.id));
+      return sendJson(res, 200, { ok: true, accountName: profile.name, accountStatus: '' });
+    }
     const test = await realMetaClient.testConnection(conn.accessToken, conn.adAccountId);
     await db
       .update(schema.metaConnections)
@@ -1020,11 +1565,22 @@ route('POST', '/meta/connection/test', async (db, _req, res) => {
   }
 });
 
+// Sync manual (botão) e automático (ao abrir a tela Meta, { auto: true } —
+// pula se o último sync tiver menos de 10 min, para não bater na Meta à toa).
 route('POST', '/meta/sync', async (db, req, res) => {
-  const b = (req.body ?? {}) as { from?: string; to?: string };
+  const b = (req.body ?? {}) as { from?: string; to?: string; auto?: boolean };
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
   if ((b.from && !dateRe.test(b.from)) || (b.to && !dateRe.test(b.to))) {
     return sendError(res, 400, 'Datas inválidas — use o formato AAAA-MM-DD.');
+  }
+  if (b.auto) {
+    const conn = await loadMetaConnection(db);
+    if (!conn || !conn.accessToken) {
+      return sendJson(res, 200, { ok: true, skipped: true, reason: 'sem-conexao' });
+    }
+    if (conn.lastSyncAt && Date.now() - new Date(conn.lastSyncAt).getTime() < 10 * 60000) {
+      return sendJson(res, 200, { ok: true, skipped: true, reason: 'recente', lastSyncAt: conn.lastSyncAt });
+    }
   }
   try {
     const result = await syncMetaAds(db, { from: b.from, to: b.to });
@@ -1034,20 +1590,48 @@ route('POST', '/meta/sync', async (db, req, res) => {
   }
 });
 
+// Sync automático a cada 20 min (Vercel Cron, ver vercel.json). Rota pública
+// porque quem chama é a Vercel, sem cookie: se CRON_SECRET estiver
+// cadastrado, exige "Authorization: Bearer <CRON_SECRET>" (a Vercel manda
+// sozinha). Sem o segredo, aceita só chamada com cara de cron da Vercel e
+// mesmo assim no máximo 1 sync a cada 15 min — o pior caso de abuso é
+// sincronizar os próprios dados do dono um pouco antes da hora.
+route('GET', '/meta/cron-sync', async (db, req, res) => {
+  const secret = (process.env.CRON_SECRET || '').trim();
+  const auth = String(req.headers.authorization ?? '');
+  const ua = String(req.headers['user-agent'] ?? '');
+  const isVercelCron = ua.includes('vercel-cron') || req.headers['x-vercel-cron'] !== undefined;
+  if (secret) {
+    if (auth !== `Bearer ${secret}`) return sendError(res, 401, 'Não autorizado.');
+  } else if (!isVercelCron) {
+    return sendError(res, 401, 'Não autorizado.');
+  }
+  const conn = await loadMetaConnection(db);
+  if (!conn || !conn.accessToken) {
+    return sendJson(res, 200, { ok: true, skipped: true, reason: 'sem-conexao' });
+  }
+  if (conn.lastSyncAt && Date.now() - new Date(conn.lastSyncAt).getTime() < 15 * 60000) {
+    return sendJson(res, 200, { ok: true, skipped: true, reason: 'recente', lastSyncAt: conn.lastSyncAt });
+  }
+  try {
+    const result = await syncMetaAds(db, {});
+    return sendJson(res, 200, { ok: true, ...result });
+  } catch (e) {
+    // Cron não pode quebrar: registra e responde 200 com o erro legível.
+    console.error('[venda-ativa] cron-sync falhou:', (e as Error).message);
+    return sendJson(res, 200, { ok: false, error: (e as Error).message });
+  }
+});
+
 route('DELETE', '/meta/connection', async (db, _req, res) => {
-  const [conn] = await db
-    .select()
-    .from(schema.metaConnections)
-    .where(eq(schema.metaConnections.platform, 'meta'))
-    .limit(1);
+  const conn = await loadMetaConnection(db);
   if (conn) {
     await db.delete(schema.metaConnections).where(eq(schema.metaConnections.id, conn.id));
+    // Desliga as contas da conexão apagada; registros manuais não são tocados.
     await db
       .update(schema.adAccounts)
-      .set({ status: 'desconectada' })
-      .where(
-        and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, conn.adAccountId))
-      );
+      .set({ enabled: false, status: 'desconectada' })
+      .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.source, 'meta')));
   }
   return sendJson(res, 200, { ok: true });
 });
@@ -1283,13 +1867,15 @@ route('GET', '/events', async (db, req, res) => {
     .groupBy(schema.pixelEvents.eventName, schema.pixelEvents.status);
   const count = (n: string) =>
     eventRows.filter((r) => r.name === n).reduce((s, r) => s + Number(r.n), 0);
-  const funnel = clampFunnel({
+  // Contagens brutas, sem forçar decrescente (mesmo motivo do /summary: a
+  // página não tem carrinho e o AddToCart é 0 por desenho).
+  const funnel = {
     pageView: count('PageView'),
     viewContent: count('ViewContent'),
     addToCart: count('AddToCart'),
     initiateCheckout: count('InitiateCheckout'),
     purchase: count('Purchase')
-  });
+  };
   const ok = eventRows.filter((r) => r.status === 'ok').reduce((s, r) => s + Number(r.n), 0);
   const erro = eventRows.filter((r) => r.status === 'erro').reduce((s, r) => s + Number(r.n), 0);
   const latest = await db

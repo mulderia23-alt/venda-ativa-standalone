@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { api, type MetaConnection, type Pixel, type Webhook } from '../lib/api';
+import { api, type MetaConnection, type MetaAdAccount, type Pixel, type Webhook } from '../lib/api';
 import { fmtDateTime, buildUtmUrl } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, useConfirm } from '../components/ui';
 
 const PLATFORMS = [
   { value: 'wiapy', label: 'Wiapy' },
@@ -118,7 +118,15 @@ export default function Integracoes() {
                     <td>{a.platform}</td>
                     <td>{a.name}</td>
                     <td>{a.accountId || '—'}</td>
-                    <td><Badge tone={a.status === 'conectada' ? 'good' : 'muted'}>{a.status}</Badge></td>
+                    <td>
+                      {a.platform === 'meta' && a.source === 'manual' ? (
+                        <span title="Cadastro manual — sem conexão real com o Gerenciador. Conecte o perfil em Meta Ads abaixo para sincronizar.">
+                          <Badge tone="muted">manual — sem conexão</Badge>
+                        </span>
+                      ) : (
+                        <Badge tone={a.status === 'conectada' ? 'good' : 'muted'}>{a.status}</Badge>
+                      )}
+                    </td>
                     <td>
                       <Btn variant="ghost" onClick={() => ask(`Excluir a conta "${a.name}"?`, async () => { await api.deleteAdAccount(a.id); load(); })}>
                         Excluir
@@ -232,35 +240,68 @@ export default function Integracoes() {
 
 function MetaAdsCard() {
   const [conn, setConn] = useState<MetaConnection | null>(null);
+  const [accounts, setAccounts] = useState<MetaAdAccount[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [token, setToken] = useState('');
   const [adAccountId, setAdAccountId] = useState('');
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
+  const [toggling, setToggling] = useState<string | null>(null);
   const { ask, node: confirmNode } = useConfirm();
 
-  const load = async () => {
+  const load = async (refreshAccounts = false) => {
     try {
       const r = await api.metaConnection();
       setConn(r.connection);
+      if (r.connection) setAccounts(r.connection.accounts);
+      if (refreshAccounts && r.connection) {
+        try {
+          const a = await api.metaAccounts();
+          setAccounts(a.accounts);
+        } catch (e) {
+          // A lista salva continua valendo; o erro explica por que não atualizou.
+          setError((e as Error).message);
+        }
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoaded(true);
     }
   };
+
   useEffect(() => {
-    load();
+    // Volta do OAuth: ?meta=conectado ou ?meta=erro&motivo=...
+    const q = new URLSearchParams(location.search);
+    const meta = q.get('meta');
+    if (meta === 'conectado') {
+      setInfo('Perfil conectado com o Facebook. Escolha abaixo as contas de anúncio para sincronizar.');
+    }
+    if (meta === 'erro') {
+      setError(q.get('motivo') || 'Falha ao conectar com o Facebook. Tente novamente.');
+    }
+    if (meta) {
+      const u = new URL(location.href);
+      u.searchParams.delete('meta');
+      u.searchParams.delete('motivo');
+      history.replaceState(null, '', u.pathname + u.search);
+    }
+    load(true);
   }, []);
 
-  const connect = async () => {
+  const connectOAuth = () => {
+    window.location.href = '/api/meta/oauth/start';
+  };
+
+  const connectManual = async () => {
     setError('');
     setInfo('');
     setBusy(true);
     try {
       const r = await api.saveMetaConnection({ accessToken: token, adAccountId });
       setConn(r.connection);
+      setAccounts(r.connection.accounts);
       setToken('');
       setInfo(`Conectado à conta ${r.connection.accountName}. Clique em "Sincronizar agora" para trazer as campanhas.`);
     } catch (e) {
@@ -276,7 +317,7 @@ function MetaAdsCard() {
     setBusy(true);
     try {
       const r = await api.testMetaConnection();
-      setInfo(`Conexão OK — conta ${r.accountName}.`);
+      setInfo(`Conexão OK — ${r.accountName || 'perfil'}.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -291,7 +332,7 @@ function MetaAdsCard() {
     try {
       const r = await api.syncMeta();
       setInfo(
-        `Sincronizado: ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios em ${r.days} dias — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.skippedDemo ? `, ${r.skippedDemo} puladas (demonstração)` : ''}.`
+        `Sincronizado: ${r.accounts} conta(s), ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios em ${r.days} dias — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.skippedDemo ? `, ${r.skippedDemo} puladas (demonstração)` : ''}${r.errors.length ? ` — ${r.errors.length} conta(s) com erro: ${r.errors.join('; ')}` : ''}.`
       );
       await load();
     } catch (e) {
@@ -306,6 +347,7 @@ function MetaAdsCard() {
       try {
         await api.deleteMetaConnection();
         setConn(null);
+        setAccounts([]);
         setInfo('');
         setError('');
       } catch (e) {
@@ -313,6 +355,48 @@ function MetaAdsCard() {
       }
     });
   };
+
+  const toggleAccount = async (accountId: string, enabled: boolean) => {
+    setToggling(accountId);
+    setError('');
+    try {
+      await api.toggleMetaAccount(accountId, enabled);
+      setAccounts((list) => list.map((a) => (a.accountId === accountId ? { ...a, enabled } : a)));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const toggleAll = async (enabled: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.enableAllMetaAccounts(enabled);
+      setAccounts((list) => list.map((a) => ({ ...a, enabled })));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshAccounts = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const a = await api.metaAccounts();
+      setAccounts(a.accounts);
+      setInfo('Lista de contas atualizada com o Gerenciador.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const allEnabled = accounts.length > 0 && accounts.every((a) => a.enabled);
 
   return (
     <Card
@@ -327,8 +411,16 @@ function MetaAdsCard() {
       ) : !conn ? (
         <>
           <p className="muted">
-            Conecte com o token de acesso (usuário do sistema, sem expiração). O token fica
-            guardado no seu banco e nunca é exibido.
+            Conecte seu perfil do Facebook para trazer as campanhas do gerenciador — igual à
+            UTMify. Você autoriza com a sua conta e escolhe quais contas de anúncio sincronizar.
+          </p>
+          <div className="row">
+            <Btn variant="primary" disabled={busy} onClick={connectOAuth}>
+              Adicionar perfil
+            </Btn>
+          </div>
+          <p className="muted" style={{ marginTop: 16 }}>
+            Ou conecte com token manualmente (usuário do sistema, sem expiração):
           </p>
           <div className="form-grid">
             <Field
@@ -354,7 +446,7 @@ function MetaAdsCard() {
             </Field>
           </div>
           <div className="row-end">
-            <Btn variant="primary" disabled={busy || !token || !adAccountId} onClick={connect}>
+            <Btn variant="primary" disabled={busy || !token || !adAccountId} onClick={connectManual}>
               {busy ? 'Conectando…' : 'Conectar'}
             </Btn>
           </div>
@@ -363,23 +455,93 @@ function MetaAdsCard() {
         <>
           <div className="grid grid-2">
             <div>
-              <p className="muted">Conta</p>
+              <p className="muted">Perfil conectado</p>
               <p>
-                <strong>{conn.accountName}</strong>{' '}
-                <span className="mono">{conn.adAccountId}</span>
+                <strong>{conn.authType === 'oauth' ? conn.profileName || 'Perfil do Facebook' : 'Token manual (usuário do sistema)'}</strong>{' '}
+                <Badge tone={conn.status === 'conectada' ? 'good' : 'bad'}>{conn.status}</Badge>
               </p>
-              <p>
-                <Badge tone={conn.status === 'conectada' ? 'good' : 'bad'}>{conn.status}</Badge>{' '}
-                <Badge tone={conn.accessTokenSet ? 'good' : 'muted'}>
-                  {conn.accessTokenSet ? 'Token configurado (oculto)' : 'Sem token'}
-                </Badge>
-              </p>
+              {conn.authType === 'oauth' && (
+                <p className="muted">
+                  {conn.expiresAt
+                    ? `Token válido até ${fmtDateTime(conn.expiresAt)}`
+                    : 'Token sem expiração conhecida.'}
+                </p>
+              )}
+              {conn.authType === 'manual' && (
+                <p className="muted">Conta: <strong>{conn.accountName}</strong> <span className="mono">{conn.adAccountId}</span></p>
+              )}
             </div>
             <div>
               <p className="muted">Última sincronização</p>
               <p>{conn.lastSyncAt ? fmtDateTime(conn.lastSyncAt) : 'Nunca sincronizado'}</p>
             </div>
           </div>
+
+          {conn.authType === 'oauth' && conn.tokenExpired && (
+            <div className="danger-box">
+              O token do Facebook expirou — a sincronização está parada. Clique em{' '}
+              <strong>Reconectar</strong> e autorize novamente.
+            </div>
+          )}
+          {conn.authType === 'oauth' && !conn.tokenExpired && conn.tokenExpiringSoon && (
+            <div className="warn-box">
+              O token expira em breve ({conn.expiresAt ? fmtDateTime(conn.expiresAt) : ''}).
+              Reconecte para não perder a sincronização.
+            </div>
+          )}
+          {conn.authType === 'oauth' && (conn.tokenExpired || conn.tokenExpiringSoon) && (
+            <div className="row" style={{ marginBottom: 12 }}>
+              <Btn variant="primary" disabled={busy} onClick={connectOAuth}>
+                Reconectar
+              </Btn>
+            </div>
+          )}
+          {conn.authType === 'manual' && (
+            <div className="row" style={{ marginBottom: 12 }}>
+              <Btn disabled={busy} onClick={connectOAuth}>
+                Conectar com o Facebook
+              </Btn>
+              <span className="muted">Troca o token manual pelo login com o Facebook (perfil + escolha de contas).</span>
+            </div>
+          )}
+
+          <h4 style={{ margin: '16px 0 4px' }}>Contas de Anúncio (Meta)</h4>
+          <p className="muted">Escolha suas contas de anúncio: só as ligadas entram na sincronização.</p>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <span className="muted">Ativar todas:</span>
+            <Toggle checked={allEnabled} onChange={toggleAll} disabled={busy || accounts.length === 0} label="Ativar todas as contas" />
+            <Btn variant="ghost" disabled={busy} onClick={refreshAccounts}>
+              Atualizar lista
+            </Btn>
+          </div>
+          {accounts.length === 0 ? (
+            <Empty>Nenhuma conta encontrada no perfil. Clique em "Atualizar lista" para buscar as contas do Gerenciador.</Empty>
+          ) : (
+            <div>
+              {accounts.map((a) => (
+                <div className="account-row" key={a.accountId}>
+                  <Toggle
+                    checked={a.enabled}
+                    onChange={(v) => toggleAccount(a.accountId, v)}
+                    disabled={toggling === a.accountId}
+                    label={`${a.enabled ? 'Desligar' : 'Ligar'} a conta ${a.name}`}
+                  />
+                  <div className="account-info">
+                    <div className="account-name">{a.name}</div>
+                    <div className="account-id mono">{a.accountId}</div>
+                  </div>
+                  <Badge tone={a.metaStatus === 'Ativa' ? 'good' : a.metaStatus === 'Desabilitada' ? 'bad' : 'muted'}>
+                    {a.metaStatus || '—'}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="muted" style={{ marginTop: 8 }}>
+            O status (Ativa/Desabilitada) vem da Meta. Contas desligadas não sincronizam — e o
+            gasto da Meta vem somente do sync automático, nunca de lançamento manual.
+          </p>
+
           <div className="row">
             <Btn variant="primary" disabled={busy} onClick={sync}>
               {busy ? 'Sincronizando…' : 'Sincronizar agora'}
@@ -392,8 +554,10 @@ function MetaAdsCard() {
             </Btn>
           </div>
           <p className="muted">
-            A sincronização traz os últimos 30 dias. Não é tempo real: clique em Sincronizar
-            (ou em Atualizar na tela Meta) para buscar os dados novos.
+            A sincronização traz os últimos 30 dias das contas ligadas e roda sozinha a cada
+            20 minutos (e ao abrir a tela Meta, se o último sync tiver mais de 10 min). Não é
+            tempo real — a Meta atrasa alguns minutos. Na tela Meta, o interruptor pausa/ativa
+            de verdade e o orçamento diário é editável clicando no valor.
           </p>
         </>
       )}

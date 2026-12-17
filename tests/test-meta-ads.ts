@@ -24,16 +24,16 @@ const db = await getDb();
 // Estrutura: 2 campanhas, 2 conjuntos, 2 anúncios; insights de 2 dias.
 const fixture = {
   campaigns: [
-    { id: '111', name: 'galinheiro', status: 'ACTIVE', dailyBudgetCents: 5000, lifetimeBudgetCents: 0 },
-    { id: '222', name: 'salmos', status: 'PAUSED', dailyBudgetCents: 0, lifetimeBudgetCents: 20000 }
+    { id: '111', name: 'galinheiro', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 5000, lifetimeBudgetCents: 0 },
+    { id: '222', name: 'salmos', status: 'PAUSED', effectiveStatus: 'PAUSED', dailyBudgetCents: 0, lifetimeBudgetCents: 20000 }
   ],
   adsets: [
-    { id: '101', name: 'conjunto-a', status: 'ACTIVE', dailyBudgetCents: 3000, lifetimeBudgetCents: 0, campaignId: '111' },
-    { id: '202', name: 'conjunto-b', status: 'PAUSED', dailyBudgetCents: 0, lifetimeBudgetCents: 0, campaignId: '222' }
+    { id: '101', name: 'conjunto-a', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 3000, lifetimeBudgetCents: 0, campaignId: '111' },
+    { id: '202', name: 'conjunto-b', status: 'PAUSED', effectiveStatus: 'PAUSED', dailyBudgetCents: 0, lifetimeBudgetCents: 0, campaignId: '222' }
   ],
   ads: [
-    { id: '1001', name: 'VD1', status: 'ACTIVE', campaignId: '111', adsetId: '101' },
-    { id: '2002', name: 'VD2', status: 'PAUSED', campaignId: '222', adsetId: '202' }
+    { id: '1001', name: 'VD1', status: 'ACTIVE', effectiveStatus: 'ACTIVE', campaignId: '111', adsetId: '101' },
+    { id: '2002', name: 'VD2', status: 'PAUSED', effectiveStatus: 'PAUSED', campaignId: '222', adsetId: '202' }
   ],
   insights: {
     account: [
@@ -63,10 +63,15 @@ const fixture = {
 
 const mockClient: metaAds.MetaClient = {
   testConnection: async () => ({ accountName: 'Conta Teste', accountStatus: '1' }),
+  fetchProfile: async () => ({ id: '999', name: 'Perfil Teste' }),
+  listAdAccounts: async () => [{ id: '6931458613765', name: 'Conta Teste', accountStatus: 1 }],
   listCampaigns: async () => fixture.campaigns,
   listAdsets: async () => fixture.adsets,
   listAds: async () => fixture.ads,
-  getInsights: async (_token, _id, level) => fixture.insights[level]
+  getInsights: async (_token, _id, level) => fixture.insights[level],
+  getObjectState: async (_token, metaId) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 5000, lifetimeBudgetCents: 0 }),
+  updateStatus: async (_token, metaId, status) => ({ id: metaId, name: 'obj', status, effectiveStatus: status, dailyBudgetCents: 5000, lifetimeBudgetCents: 0 }),
+  updateDailyBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: cents, lifetimeBudgetCents: 0 })
 };
 
 // ------------------------------------------------------- conexão fake no banco

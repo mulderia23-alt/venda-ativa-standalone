@@ -62,6 +62,26 @@ export function Badge({ children, tone }: { children: ReactNode; tone?: 'good' |
   return <span className={`badge ${tone ? 'badge-' + tone : ''}`}>{children}</span>;
 }
 
+// Interruptor (toggle) — modelo UTMify: liga/desliga uma conta ou campanha.
+// Quando `disabled`, é só visual (ex.: status da campanha na tela Meta, que
+// não pausa nada na Meta por enquanto).
+export function Toggle({ checked, onChange, disabled, label }: { checked: boolean; onChange?: (v: boolean) => void; disabled?: boolean; label?: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label ?? 'Ligado'}
+      title={label ?? ''}
+      className={`switch ${checked ? 'switch-on' : ''}`}
+      disabled={disabled}
+      onClick={() => onChange?.(!checked)}
+    >
+      <span className="switch-knob" />
+    </button>
+  );
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty-box">{children}</div>;
 }

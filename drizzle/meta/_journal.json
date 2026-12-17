@@ -22,6 +22,20 @@
       "when": 1796753709959,
       "tag": "0002_brief_logan",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796755297674,
+      "tag": "0003_tranquil_cloak",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797549225657,
+      "tag": "0004_fase2-meta-control",
+      "breakpoints": true
     }
   ]
 }

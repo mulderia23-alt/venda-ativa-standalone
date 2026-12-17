@@ -141,6 +141,14 @@ export default function App() {
       .catch(() => setAuthed(false));
   }, []);
 
+  // Volta do OAuth do Facebook (?meta=conectado ou ?meta=erro): cai direto
+  // na tela Integrações, onde fica o card do Meta Ads.
+  useEffect(() => {
+    if (!authed) return;
+    const meta = new URLSearchParams(location.search).get('meta');
+    if (meta === 'conectado' || meta === 'erro') setSection('integracoes');
+  }, [authed]);
+
   useEffect(() => {
     if (!authed) return;
     api
@@ -164,7 +172,7 @@ export default function App() {
       try {
         const r = await api.syncMeta();
         setSyncMsg(
-          `Meta sincronizado agora: ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios — ${r.inserted} linhas novas, ${r.updated} atualizadas.`
+          `Meta sincronizado agora: ${r.accounts} conta(s), ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.errors.length ? ` — ${r.errors.length} conta(s) com erro: ${r.errors.join('; ')}` : ''}.`
         );
       } catch (e) {
         setSyncMsg(`Sincronização do Meta falhou: ${(e as Error).message}`);

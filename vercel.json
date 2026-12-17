@@ -1,6 +1,14 @@
 {
   "$schema": "https://json.schemastore.org/vercel.json",
   "framework": "vite",
+  "functions": {
+    "api/index.ts": { "includeFiles": "drizzle/**" },
+    "api/webhooks/wiapy.ts": { "includeFiles": "drizzle/**" },
+    "api/events/collect.ts": { "includeFiles": "drizzle/**" }
+  },
+  "crons": [
+    { "path": "/api/meta/cron-sync", "schedule": "*/20 * * * *" }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",

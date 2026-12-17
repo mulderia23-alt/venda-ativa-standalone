@@ -217,3 +217,43 @@ pre.code { background: #141a2e; border: 1px solid var(--border); border-radius: 
   .funnel-row { grid-template-columns: 130px 1fr 56px; }
   .info-tip-bubble { width: 210px; }
 }
+
+/* Interruptor (toggle) — modelo UTMify */
+.switch { width: 44px; height: 24px; border-radius: 999px; border: 1px solid var(--border); background: var(--input-bg, #1d2740); cursor: pointer; padding: 2px; display: inline-flex; align-items: center; transition: background 0.15s; flex-shrink: 0; }
+.switch-on { background: var(--primary); border-color: var(--primary); }
+.switch-knob { width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+.switch-on .switch-knob { transform: translateX(20px); }
+.switch:disabled { opacity: 0.65; cursor: default; }
+
+/* Linha de conta de anúncio (Integrações → Meta Ads) */
+.account-row { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.account-row:last-child { border-bottom: 0; }
+.account-row .account-info { flex: 1; min-width: 0; }
+.account-row .account-name { font-weight: 600; }
+.account-row .account-id { font-size: 12px; color: var(--muted); }
+
+/* Barra de filtros da tela Meta */
+.filter-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin: 12px 0; }
+.filter-bar .field { min-width: 160px; }
+.filter-bar .field input, .filter-bar .field select { width: 100%; }
+
+/* Aviso (ex.: vendas não trackeadas, token expirando) */
+.warn-box { background: rgba(251, 191, 36, 0.12); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; margin: 12px 0; font-size: 13px; }
+.danger-box { background: rgba(248, 113, 113, 0.12); border: 1px solid var(--bad); border-radius: 8px; padding: 10px 12px; margin: 12px 0; font-size: 13px; }
+
+/* Paginação da tabela */
+.pagination { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 10px; font-size: 13px; color: var(--muted); }
+
+/* Barras do gráfico de vendas por hora */
+.hour-bars { display: flex; gap: 3px; align-items: flex-end; height: 140px; padding-top: 8px; }
+.hour-bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; height: 100%; justify-content: flex-end; }
+.hour-bar { width: 100%; max-width: 22px; background: linear-gradient(180deg, var(--accent, #7aa5f8), var(--primary)); border-radius: 3px 3px 0 0; min-height: 2px; }
+.hour-label { font-size: 10px; color: var(--muted); }
+.hour-pct { font-size: 10px; font-weight: 600; }
+
+/* Funil de Conversão (Meta Ads) — barras relativas aos Cliques */
+.meta-funnel-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+
+/* Botão com cara de link (ex.: orçamento editável na tela Meta) */
+.link-btn { background: none; border: none; padding: 0; color: var(--accent, #7aa5f8); cursor: pointer; font: inherit; text-decoration: underline; }
+.link-btn:disabled { opacity: 0.5; cursor: default; }

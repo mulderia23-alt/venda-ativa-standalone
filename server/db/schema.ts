@@ -70,6 +70,13 @@ export const campaignMetrics = pgTable(
     adName: text('ad_name').notNull().default(''),
     date: timestamp('date', { withTimezone: true }).notNull(),
     status: text('status').notNull().default('ativo'), // ativo | pausado
+    // ID real do objeto na Meta (campanha/conjunto/anúncio) e da conta de
+    // anúncio — é o que permite pausar/ativar e editar orçamento na Graph
+    // API (Fase 2). Vazio em linhas manuais/demo e no nível "account".
+    metaId: text('meta_id').notNull().default(''),
+    metaAccountId: text('meta_account_id').notNull().default(''),
+    // effective_status bruto da Meta (ACTIVE, PAUSED, CAMPAIGN_PAUSED, ...)
+    effectiveStatus: text('effective_status').notNull().default(''),
     spendCents: integer('spend_cents').notNull().default(0),
     budgetCents: integer('budget_cents').notNull().default(0),
     impressions: integer('impressions').notNull().default(0),
@@ -104,21 +111,54 @@ export const campaignMetrics = pgTable(
 // ------------------------------------------- conexão Meta Ads (Graph API)
 // Token de acesso ao Gerenciador de Anúncios, guardado só no banco do usuário.
 // Nunca é devolvido pela API — só um flag "accessTokenSet" (ver publicMetaConnection).
-// O OAuth (login com Facebook) pode substituir este token no futuro; a tabela
-// já separa a credencial por conta de anúncio para isso.
+// A conexão é em nível de PERFIL do Facebook (OAuth, login com o Facebook):
+// o token é do perfil e vale para todas as contas de anúncio dele. As contas
+// ficam em `ad_accounts` (source='meta') com um interruptor `enabled` cada —
+// o sync só puxa as contas ligadas. O fluxo manual (token de usuário do
+// sistema) continua como alternativa e usa a mesma tabela, com authType='manual'.
 export const metaConnections = pgTable(
   'meta_connections',
   {
     id: serial('id').primaryKey(),
     platform: text('platform').notNull().default('meta'),
-    adAccountId: text('ad_account_id').notNull(), // ex.: act_6931458613765
+    // Conta "principal" (compatibilidade com o fluxo manual antigo). No OAuth
+    // pode ficar vazio — as contas ligadas estão em `ad_accounts`.
+    adAccountId: text('ad_account_id').notNull().default(''),
     accessToken: text('access_token').notNull().default(''),
     accountName: text('account_name').notNull().default(''),
     status: text('status').notNull().default('conectada'), // conectada | desconectada
     lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+    // Perfil do Facebook que autorizou (OAuth). Vazio no fluxo manual.
+    facebookUserId: text('facebook_user_id').notNull().default(''),
+    profileName: text('profile_name').notNull().default(''),
+    // Validade do token OAuth (longa duração, ~60 dias). Nulo = sem expiração
+    // conhecida (token manual de usuário do sistema).
+    tokenExpiresAt: timestamp('token_expires_at', { withTimezone: true }),
+    authType: text('auth_type').notNull().default('manual'), // oauth | manual
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
   },
   (t) => [uniqueIndex('meta_connections_account_unique').on(t.platform, t.adAccountId)]
+);
+
+// ------------------------------------------------- log de ações na Meta
+// Cada pausar/ativar/editar orçamento feito pelo painel (Fase 2) fica
+// registrado aqui: o que foi feito, em qual objeto, antes/depois e se a
+// Meta confirmou. É o log visível na tela Meta.
+export const metaActionLog = pgTable(
+  'meta_action_log',
+  {
+    id: serial('id').primaryKey(),
+    action: text('action').notNull(), // ativar | pausar | definir_orcamento | aumentar_orcamento | diminuir_orcamento
+    level: text('level').notNull().default(''), // campaign | adset | ad
+    metaId: text('meta_id').notNull().default(''),
+    name: text('name').notNull().default(''),
+    beforeValue: text('before_value').notNull().default(''),
+    afterValue: text('after_value').notNull().default(''),
+    status: text('status').notNull().default('ok'), // ok | erro
+    detail: text('detail').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+  },
+  (t) => [index('meta_action_log_created_idx').on(t.createdAt)]
 );
 
 // ----------------------------------------------------------- contas de anúncio
@@ -127,7 +167,15 @@ export const adAccounts = pgTable('ad_accounts', {
   platform: text('platform').notNull(), // meta | tiktok | kwai
   name: text('name').notNull(),
   accountId: text('account_id').notNull().default(''),
-  status: text('status').notNull().default('conectada') // conectada | desconectada
+  status: text('status').notNull().default('conectada'), // conectada | desconectada
+  // Origem do registro: 'meta' = veio da conexão real com o Gerenciador
+  // (OAuth ou token manual) e pode entrar no sync; 'manual' = digitado à mão
+  // na tela Integrações — nunca entra no sync e nunca aparece como conectado.
+  source: text('source').notNull().default('manual'), // manual | meta
+  // Interruptor da conta (modelo UTMify): só as contas ligadas entram no sync.
+  enabled: boolean('enabled').notNull().default(false),
+  // Status da conta na Meta (account_status): "Ativa", "Desabilitada", ...
+  metaStatus: text('meta_status').notNull().default('')
 });
 
 // ------------------------------------------------------------------- pixels
