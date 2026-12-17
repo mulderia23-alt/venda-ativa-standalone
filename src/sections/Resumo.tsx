@@ -1,241 +1,197 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../lib/api';
-import { fmtBRL, fmtPct, fmtRatio, fmtInt, fmtDate } from '../lib/format';
-import { Card, Stat, ErrorBox, Empty, Badge } from '../components/ui';
+import { fmtBRL, fmtPct, fmtRatio, fmtInt, downloadText } from '../lib/format';
+import { Card, Stat, ErrorBox, Empty, Btn, PeriodFilter } from '../components/ui';
 
-export default function Resumo({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
+type LayoutItem = { id: string; span: number };
+const DEFAULT_LAYOUT: LayoutItem[] = [
+  { id: 'fatliq', span: 2 }, { id: 'gastos', span: 1 }, { id: 'roas', span: 1 },
+  { id: 'lucro', span: 1 }, { id: 'pendentes', span: 1 }, { id: 'roi', span: 1 }, { id: 'custos', span: 1 },
+  { id: 'reembolsadas', span: 1 }, { id: 'chargeback', span: 1 }, { id: 'despesas', span: 1 }, { id: 'fatbruto', span: 1 },
+  { id: 'funil', span: 2 }, { id: 'reembolso', span: 1 }, { id: 'taxas', span: 1 },
+  { id: 'imposto', span: 1 }, { id: 'aprovacao', span: 1 }, { id: 'vendas', span: 1 }, { id: 'cpa', span: 1 },
+  { id: 'horario', span: 2 }, { id: 'pagamento', span: 1 }, { id: 'produtos', span: 1 },
+  { id: 'fonte', span: 2 }, { id: 'lucrodia', span: 2 }
+];
+const GROUPS: Array<[string, Array<[string, string]>]> = [
+  ['Geral', [['fatliq','Faturamento Líquido'],['fatbruto','Faturamento Bruto'],['lucro','Lucro'],['gastos','Gastos com anúncios'],['despesas','Despesas adicionais'],['custos','Custos de Produto']]],
+  ['Vendas', [['vendas','Vendas aprovadas'],['pendentes','Vendas Pendentes'],['reembolsadas','Vendas Reembolsadas'],['chargeback','Chargeback'],['reembolso','Reembolso %'],['produtos','Produtos Vendidos'],['pagamento','Vendas por Pagamento'],['fonte','Vendas por Plataforma/Fonte']]],
+  ['Meta Ads', [['roas','ROAS'],['roi','ROI'],['cpa','CPA'],['funil','Funil de Conversão (Meta Ads)'],['imposto','Imposto Meta Ads']]],
+  ['Google Ads', []], ['Kwai Ads', []], ['TikTok Ads', []], ['Taboola', []],
+  ['Gráficos', [['horario','Vendas por Horário'],['lucrodia','Lucro por Dia']]],
+  ['Taxas de Aprovação', [['aprovacao','Taxa de Aprovação'],['taxas','Taxas']]]
+];
+const loadLayout = (): LayoutItem[] => {
+  try { const raw = localStorage.getItem('va-layout'); if (raw) return JSON.parse(raw); } catch { /* padrão */ }
+  return DEFAULT_LAYOUT;
+};
+
+export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onRefresh }:
+  { from: string; to: string; refreshKey: number; editSignal?: number; onPeriod?: (f:string,t:string)=>void; onRefresh?: () => void }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.summary>> | null>(null);
   const [report, setReport] = useState<Awaited<ReturnType<typeof api.report>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [account, setAccount] = useState(''); const [source, setSource] = useState('');
+  const [platform, setPlatform] = useState(''); const [product, setProduct] = useState('');
+  const [type, setType] = useState(''); const [more, setMore] = useState(false);
+  const [layout, setLayout] = useState<LayoutItem[]>(loadLayout);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<LayoutItem[]>(layout);
+  const [openGroup, setOpenGroup] = useState('Geral');
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const dragId = useRef<string>('');
 
+  useEffect(() => { if (editSignal) { setDraft(layout); setEditing(true); } }, [editSignal]); // eslint-disable-line
   useEffect(() => {
     setLoading(true);
-    Promise.all([api.summary(from, to), api.report(from, to)])
-      .then(([s, r]) => {
-        setData(s);
-        setReport(r);
-        setError('');
-      })
-      .catch((e) => setError((e as Error).message))
-      .finally(() => setLoading(false));
-  }, [from, to, refreshKey]);
+    Promise.all([api.summary(from, to, { account, source, platform, product, type }), api.report(from, to)])
+      .then(([s, r]) => { setData(s); setReport(r); setError(''); setUpdatedAt(new Date()); })
+      .catch((e) => setError((e as Error).message)).finally(() => setLoading(false));
+  }, [from, to, refreshKey, account, source, platform, product, type]);
 
-  if (loading) return <p className="muted">Carregando…</p>;
-  if (error) return <ErrorBox message={error} />;
-  if (!data) return <Empty>Sem dados no período. Ajuste o período no topo da tela ou aguarde a primeira venda chegar pelo webhook da Wiapy.</Empty>;
+  const cards = useMemo(() => {
+    if (!data) return {} as Record<string, ReactNode>;
+    const s = data.summary; const mf = data.metaFunnel;
+    const maxF = Math.max(mf.clicks, 1);
+    const totalHour = data.salesByHour.reduce((a,b)=>a+b,0); const maxHour = Math.max(...data.salesByHour,1);
+    const bars = (rows: Array<{name:string;sales:number;grossCents:number}>) => rows.length===0
+      ? <Empty>Nenhuma venda aprovada no período/filtros.</Empty>
+      : <div>{rows.map(r=>{const max=Math.max(...rows.map(x=>x.sales),1);return(
+        <div className="hbar-row" key={r.name}><span>{r.name}</span><span className="hbar"><i style={{width:`${(r.sales/max)*100}%`}}/></span><span>{fmtInt(r.sales)} · {fmtBRL(r.grossCents)}</span></div>);})}</div>;
+    const maxProfit = Math.max(...(report?.rows.map(r=>Math.abs(r.profitCents)) ?? [1]),1);
+    return {
+      fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas − Impostos − Custo do produto." />,
+      fatbruto: <Stat label="Faturamento Bruto" value={fmtBRL(s.grossCents)} tip="Vendas aprovadas menos taxa do gateway." />,
+      gastos: <Stat label="Gastos com anúncios" value={fmtBRL(s.spendCents)} tip="Gasto real sincronizado das contas no período/filtros." />,
+      roas: <Stat label="ROAS" value={fmtRatio(s.roas)} tone={s.roas!=null&&s.roas<1?'bad':'good'} tip="ROAS = Faturamento Bruto / Gastos." />,
+      lucro: <Stat label="Lucro" value={fmtBRL(s.profitCents)} tone={s.profitCents>=0?'good':'bad'} tip="Lucro = Fat. Líquido − Gastos − Despesas." />,
+      pendentes: <Stat label="Vendas Pendentes" value={fmtBRL(data.pendingCents)} sub={`${fmtInt(s.salesPending)} pedido(s)`} />,
+      roi: <Stat label="ROI" value={fmtPct(s.roiPct)} tone={s.roiPct!=null&&s.roiPct<100?'bad':'good'} tip="ROI = Fat. Líquido / Gastos." />,
+      custos: <Stat label="Custos de Produto" value={fmtBRL(data.productCostsCents)} tip="Custo cadastrado em Taxas × vendas aprovadas." />,
+      reembolsadas: <Stat label="Vendas Reembolsadas" value={fmtBRL(data.refundedCents)} sub={`${fmtInt(s.salesRefunded)} pedido(s)`} />,
+      chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} pedido(s) · ${fmtPct(data.chargebackPct)}`} />,
+      despesas: <Stat label="Despesas adicionais" value={fmtBRL(s.expensesCents)} />,
+      reembolso: <Stat label="Reembolso" value={fmtPct(data.refundPct)} />,
+      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Gateway + forma de pagamento das aprovadas." />,
+      imposto: <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00, nunca inventado." />,
+      vendas: <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total`} />,
+      cpa: <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="CPA = Gastos / Vendas aprovadas." />,
+      funil: <section className="card funnel-grad"><div className="card-head"><h3>Funil de Conversão (Meta Ads)</h3></div><div className="card-body"><div className="funnel">
+        {([['Cliques',mf.clicks,100],['Vis. Página',mf.pageView,mf.pctPageView],['ICs',mf.initiateCheckout,mf.pctInitiateCheckout],['Vendas Inic.',mf.ordersCreated,mf.pctOrdersCreated],['Vendas Apr.',mf.ordersApproved,mf.pctOrdersApproved]] as Array<[string,number,number|null]>).map(([l,n,p])=>(
+          <div className="funnel-row" key={l}><span className="funnel-label">{l}</span><div className="funnel-bar"><div className="funnel-fill" style={{width:`${Math.max((n/maxF)*100,n>0?2:0)}%`}}/></div><span className="funnel-num">{fmtInt(n)} · {fmtPct(p)}</span></div>))}
+        </div><p className="meta-funnel-note">Percentuais sobre os Cliques reais da Meta.</p></div></section>,
+      aprovacao: <Card title="Taxa de Aprovação"><div>{data.approvalByPayment.map(r=>(
+        <span className="ring" key={r.name}><b>{r.pct==null?'—':fmtPct(r.pct)}</b><small>{({cartao:'Cartão',pix:'Pix',boleto:'Boleto',outros:'Outros'} as Record<string,string>)[r.name]} ({r.approved}/{r.total})</small></span>))}</div></Card>,
+      horario: <Card title="Vendas por Horário">{totalHour===0?<Empty>Nenhuma venda aprovada no período/filtros.</Empty>:
+        <div className="hour-bars">{data.salesByHour.map((n,h)=>(
+          <div className="hour-bar-col" key={h}><span className="hour-pct">{n>0?fmtPct((n/totalHour)*100):''}</span>
+          <div className="hour-bar" style={{height:`${Math.max((n/maxHour)*100,n>0?4:0)}%`}} title={`${String(h).padStart(2,'0')}h — ${n}`}/>
+          <span className="hour-label">{String(h).padStart(2,'0')}h</span></div>))}</div>}</Card>,
+      pagamento: <Card title="Vendas por Pagamento">{bars(data.byPayment)}</Card>,
+      produtos: <Card title="Produtos Vendidos">{bars(data.byProduct)}</Card>,
+      fonte: <Card title="Vendas por Plataforma/Fonte">{bars(data.bySource)}</Card>,
+      lucrodia: <Card title="Lucro por Dia">{!report||report.rows.length===0?<Empty>Sem dados no período.</Empty>:
+        <div className="hour-bars">{report.rows.map(r=>(
+          <div className="hour-bar-col" key={r.label}><span className="hour-pct">{fmtBRL(r.profitCents)}</span>
+          <div className="hour-bar" style={{height:`${Math.max((Math.abs(r.profitCents)/maxProfit)*100,3)}%`,background:r.profitCents<0?'var(--bad)':undefined}} title={`${r.label} — ${fmtBRL(r.profitCents)}`}/>
+          <span className="hour-label">{r.label.slice(5)}</span></div>))}</div>}</Card>
+    } as Record<string, ReactNode>;
+  }, [data, report]);
 
-  const s = data.summary;
-  const maxFunnel = Math.max(data.funnel.pageView, 1);
-
-  // Funil de Conversão (Meta Ads): percentuais sobre os Cliques.
-  const mf = data.metaFunnel;
-  const maxMetaFunnel = Math.max(mf.clicks, 1);
-  const metaFunnelRows: Array<[string, number, number | null]> = [
-    ['Cliques (Meta)', mf.clicks, 100],
-    ['Vis. Página', mf.pageView, mf.pctPageView],
-    ['ICs', mf.initiateCheckout, mf.pctInitiateCheckout],
-    ['Vendas Inic.', mf.ordersCreated, mf.pctOrdersCreated],
-    ['Vendas Apr.', mf.ordersApproved, mf.pctOrdersApproved]
-  ];
-  const totalHourSales = data.salesByHour.reduce((a, b) => a + b, 0);
-  const maxHour = Math.max(...data.salesByHour, 1);
-  const totalProductSales = data.byProduct.reduce((a, r) => a + r.sales, 0);
-  const funnelRows: Array<[string, string, number]> = [
-    ['Visualização da página', 'PageView', data.funnel.pageView],
-    ['Visualização do produto', 'ViewContent', data.funnel.viewContent],
-    ['Adicionou ao carrinho', 'AddToCart', data.funnel.addToCart],
-    ['Iniciou o checkout', 'InitiateCheckout', data.funnel.initiateCheckout],
-    ['Compra concluída', 'Purchase', data.funnel.purchase]
-  ];
-
-  const goalProgress = (g: { date: string; type: string; targetCents: number }) => {
-    const dayLabel = new Date(g.date).toISOString().slice(0, 10);
-    const row = report?.rows.find((r) => r.label === dayLabel);
-    const value = row ? (g.type === 'lucro' ? row.profitCents : row.netCents) : 0;
-    return { value, pct: g.targetCents > 0 ? (value / g.targetCents) * 100 : 0 };
-  };
+  const shown = editing ? draft : layout;
+  const move = (fromId: string, toId: string) => setDraft((d) => {
+    const arr = [...d]; const i = arr.findIndex(x=>x.id===fromId); const j = arr.findIndex(x=>x.id===toId);
+    if (i<0||j<0) return d; const [it]=arr.splice(i,1); arr.splice(j,0,it); return arr;
+  });
+  const save = () => { setLayout(draft); localStorage.setItem('va-layout', JSON.stringify(draft)); setEditing(false); };
 
   return (
-    <div>
-      <div className="stats">
-        <Stat label="Faturamento bruto" value={fmtBRL(s.grossCents)} tip="Total das vendas aprovadas, já descontada a taxa do gateway. Bruto = Venda − taxa do gateway." />
-        <Stat label="Faturamento líquido" value={fmtBRL(s.netCents)} tip="O que sobra depois de tirar taxas, impostos e custo do produto. Líquido = Bruto − Taxas − Impostos − Custo do produto." />
-        <Stat label="Lucro" value={fmtBRL(s.profitCents)} tone={s.profitCents >= 0 ? 'good' : 'bad'} tip="O que sobrou de verdade no bolso. Lucro = Faturamento Líquido − Gastos com anúncios − Despesas adicionais." />
-        <Stat label="Gastos" value={fmtBRL(s.spendCents)} tip="Total investido em anúncios no período (Meta, TikTok e Kwai)." />
-        <Stat label="ROAS" value={fmtRatio(s.roas)} tip="Quantos reais voltam para cada R$ 1 investido em anúncios. ROAS = Faturamento Bruto / Gastos com anúncios. Acima de 1x, o anúncio se paga." />
-        <Stat label="ROI" value={fmtPct(s.roiPct)} tip="Retorno sobre o investimento. ROI = Faturamento Líquido / Gastos totais. Acima de 100%, houve lucro." />
-        <Stat label="Margem" value={fmtPct(s.marginPct)} tip="Quanto do faturamento líquido virou lucro. Margem = Lucro / Faturamento Líquido." />
-        <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="Custo médio para conseguir uma venda. CPA = Gastos com anúncios / Vendas aprovadas." />
-        <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total · aprovação ${fmtPct(s.approvalRatePct)}`} tip="Vendas com pagamento confirmado no período. O total inclui pendentes, reembolsadas e chargebacks." />
-        <Stat label="Vendas sem UTM" value={fmtInt(data.noUtmSales)} sub="sem atribuição" tip="Vendas aprovadas sem origem identificada — não deu para saber de qual anúncio vieram. Confira se o script de UTMs está na página de vendas." />
-      </div>
-
-      <div className="stats">
-        <Stat label="Reembolso" value={fmtPct(data.refundPct)} tip="Reembolsadas sobre o total de pedidos do período." />
-        <Stat label="Chargeback" value={fmtPct(data.chargebackPct)} tip="Chargebacks sobre o total de pedidos do período." />
-        <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Taxa do gateway + taxa da forma de pagamento das vendas aprovadas." />
-        <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00 por enquanto, nunca inventado." />
-        <Stat label="Vendas pendentes" value={fmtBRL(data.pendingCents)} sub={`${fmtInt(s.salesPending)} pedido(s)`} tip="Valor bruto dos pedidos ainda não aprovados no período." />
-      </div>
-
-      <div className="grid grid-2">
-        <Card title="Funil de Conversão (Meta Ads)">
-          <div className="funnel">
-            {metaFunnelRows.map(([label, n, pct]) => (
-              <div className="funnel-row" key={label}>
-                <span className="funnel-label">{label}</span>
-                <div className="funnel-bar">
-                  <div className="funnel-fill" style={{ width: `${Math.max((n / maxMetaFunnel) * 100, n > 0 ? 2 : 0)}%` }} />
-                </div>
-                <span className="funnel-num">{fmtInt(n)} · {fmtPct(pct)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="meta-funnel-note">
-            Percentuais sobre os Cliques (100%). Vendas iniciadas podem ser maiores que os ICs —
-            o checkout pode começar no gateway sem o evento do pixel — e isso é esperado, não é erro.
-          </p>
-        </Card>
-
-        <Card title="Vendas por Horário">
-          {totalHourSales === 0 ? (
-            <Empty>Nenhuma venda aprovada no período.</Empty>
-          ) : (
-            <div className="hour-bars">
-              {data.salesByHour.map((n, h) => (
-                <div className="hour-bar-col" key={h}>
-                  <span className="hour-pct">{n > 0 ? fmtPct((n / totalHourSales) * 100) : ''}</span>
-                  <div className="hour-bar" style={{ height: `${Math.max((n / maxHour) * 100, n > 0 ? 4 : 0)}%` }} title={`${String(h).padStart(2, '0')}h — ${n} venda(s)`} />
-                  <span className="hour-label">{String(h).padStart(2, '0')}h</span>
-                </div>
-              ))}
+    <div style={{display:'flex',gap:0}}>
+      {editing && (
+        <aside className="metrics-panel">
+          <h3>Métricas Disponíveis</h3>
+          {GROUPS.map(([g, items]) => (
+            <div key={g}>
+              <button className="acc-head" onClick={() => setOpenGroup(openGroup===g?'':g)}>{g}<span>{openGroup===g?'▾':'▸'}</span></button>
+              {openGroup===g && (items.length===0
+                ? <p className="muted" style={{padding:'0 4px'}}>Sem integração/dados reais ainda.</p>
+                : items.map(([id,label]) => (
+                  <div key={id} className={`metric-item ${draft.some(d=>d.id===id)?'used':''}`} draggable
+                    onDragStart={() => { dragId.current = id; }}
+                    onDoubleClick={() => { if(!draft.some(d=>d.id===id)) setDraft([...draft,{id,span:1}]); }}
+                    title="Arraste para a grade ou clique duas vezes para adicionar">
+                    <span>⠿</span>{label}
+                  </div>)))}
             </div>
-          )}
-          <p className="muted" style={{ marginTop: 8 }}>% de vendas por hora (fuso de Brasília), só aprovadas.</p>
-        </Card>
-      </div>
-
-      <div className="grid grid-2">
-        <Card title="Funil de eventos">
-          <div className="funnel">
-            {funnelRows.map(([label, original, n]) => (
-              <div className="funnel-row" key={original}>
-                <span className="funnel-label">
-                  {label} <small>({original})</small>
-                </span>
-                <div className="funnel-bar">
-                  <div className="funnel-fill" style={{ width: `${Math.max((n / maxFunnel) * 100, n > 0 ? 2 : 0)}%` }} />
-                </div>
-                <span className="funnel-num">{fmtInt(n)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="muted" style={{ marginTop: 12 }}>
-            Pendentes: {fmtInt(s.salesPending)} · Reembolsadas: {fmtInt(s.salesRefunded)} · Chargebacks:{' '}
-            {fmtInt(s.salesChargeback)}
-          </p>
-        </Card>
-
-        <Card title="Metas diárias">
-          {data.goals.length === 0 ? (
-            <Empty>Nenhuma meta no período. Cadastre metas em Relatórios ou abaixo.</Empty>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Data</th>
-                    <th>Tipo</th>
-                    <th className="num">Meta</th>
-                    <th className="num">Alcançado</th>
-                    <th className="num">%</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.goals.map((g) => {
-                    const p = goalProgress(g);
-                    return (
-                      <tr key={g.id}>
-                        <td>{fmtDate(g.date)}</td>
-                        <td>{g.type === 'lucro' ? 'Lucro' : 'Fat. líquido'}</td>
-                        <td className="num">{fmtBRL(g.targetCents)}</td>
-                        <td className="num">{fmtBRL(p.value)}</td>
-                        <td className="num">
-                          <Badge tone={p.pct >= 100 ? 'good' : p.pct >= 50 ? 'warn' : 'muted'}>{fmtPct(p.pct)}</Badge>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </div>
-
-      <div className="grid grid-3">
-        <Card title="Vendas por produto">
-          {data.byProduct.length === 0 ? (
-            <Empty>Nenhuma venda aprovada no período. Ajuste o período no topo da tela ou aguarde a primeira venda chegar pelo webhook da Wiapy.</Empty>
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Nome</th>
-                    <th className="num">Vendas</th>
-                    <th className="num">%</th>
-                    <th className="num">Bruto</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.byProduct.map((r) => (
-                    <tr key={r.name}>
-                      <td>{r.name}</td>
-                      <td className="num">{fmtInt(r.sales)}</td>
-                      <td className="num">{fmtPct(totalProductSales > 0 ? (r.sales / totalProductSales) * 100 : null)}</td>
-                      <td className="num">{fmtBRL(r.grossCents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-        <Card title="Vendas por fonte">
-          <MiniTable rows={data.bySource} />
-        </Card>
-        <Card title="Vendas por pagamento">
-          <MiniTable rows={data.byPayment} />
-        </Card>
-      </div>
-    </div>
-  );
-}
-
-function MiniTable({ rows }: { rows: Array<{ name: string; sales: number; grossCents: number }> }) {
-  if (rows.length === 0) return <Empty>Nenhuma venda aprovada no período. Ajuste o período no topo da tela ou aguarde a primeira venda chegar pelo webhook da Wiapy.</Empty>;
-  return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Nome</th>
-            <th className="num">Vendas</th>
-            <th className="num">Bruto</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.name}>
-              <td>{r.name}</td>
-              <td className="num">{fmtInt(r.sales)}</td>
-              <td className="num">{fmtBRL(r.grossCents)}</td>
-            </tr>
           ))}
-        </tbody>
-      </table>
+        </aside>
+      )}
+      <div style={{flex:1,minWidth:0,paddingLeft:editing?20:0}}>
+        <div className="page-head">
+          <h1>Resumo</h1>
+          <span className="muted">{updatedAt ? `Atualizado ${updatedAt.toLocaleTimeString('pt-BR')}` : ''}</span>
+          <span style={{flex:1}} />
+          <Btn variant="primary" onClick={() => onRefresh?.()}>Atualizar</Btn>
+        </div>
+        <div className="filters">
+          <PeriodFilter from={from} to={to} onPeriod={onPeriod} />
+          <label className="field"><span className="field-label">Conta de Anúncio</span>
+            <select value={account} onChange={e=>setAccount(e.target.value)}><option value="">Qualquer</option>
+              {(data?.filterOptions.accounts??[]).map(a=><option key={a} value={a}>{a}</option>)}</select></label>
+          <label className="field"><span className="field-label">Fonte de Tráfego</span>
+            <select value={source} onChange={e=>setSource(e.target.value)}><option value="">Qualquer</option>
+              {(data?.filterOptions.sources??[]).map(a=><option key={a} value={a}>{a}</option>)}</select></label>
+          <label className="field"><span className="field-label">Plataforma</span>
+            <select value={platform} onChange={e=>setPlatform(e.target.value)}>
+              <option value="">Qualquer</option><option value="meta">Meta</option><option value="google">Google</option>
+              <option value="kwai">Kwai</option><option value="tiktok">TikTok</option><option value="taboola">Taboola</option></select></label>
+          <label className="field"><span className="field-label">Produto</span>
+            <select value={product} onChange={e=>setProduct(e.target.value)}><option value="">Qualquer</option>
+              {(data?.filterOptions.products??[]).map(a=><option key={a} value={a}>{a}</option>)}</select></label>
+          <Btn variant="ghost" onClick={() => setMore(!more)}>Mais filtros {more?'▴':'▾'}</Btn>
+          {more && <label className="field"><span className="field-label">Tipo de venda</span>
+            <select value={type} onChange={e=>setType(e.target.value)}>
+              <option value="">Qualquer</option><option value="aprovada">Aprovada</option><option value="pendente">Pendente</option>
+              <option value="reembolsada">Reembolsada</option><option value="chargeback">Chargeback</option>
+              <option value="pix">Pix</option><option value="cartao">Cartão</option><option value="boleto">Boleto</option></select></label>}
+        </div>
+        {editing && (
+          <div className="edit-bar">
+            <Btn variant="ghost" onClick={() => setEditing(false)}>Cancelar</Btn>
+            <span className="grow">Arraste os cartões para reposicioná-los ou use a alça no canto inferior direito para redimensionar</span>
+            <label className="field" style={{margin:0}}><select aria-label="Mais" defaultValue="" onChange={(e)=>{
+              if(e.target.value==='restore') setDraft(DEFAULT_LAYOUT);
+              if(e.target.value==='export') downloadText('layout-venda-ativa.json', JSON.stringify(draft,null,2), 'application/json');
+              if(e.target.value==='code') navigator.clipboard?.writeText(JSON.stringify(draft));
+              if(e.target.value==='import'){ const raw=window.prompt('Cole o código do layout:'); if(raw){ try{setDraft(JSON.parse(raw));}catch{setError('Layout inválido.');} } }
+              e.target.value='';
+            }}><option value="">Mais ▾</option><option value="import">Importar layout</option><option value="export">Exportar layout</option><option value="code">Exportar código</option><option value="restore">Restaurar padrão</option></select></label>
+            <Btn variant="primary" onClick={save}>Salvar</Btn>
+          </div>
+        )}
+        {loading ? <p className="muted">Carregando…</p> : error ? <ErrorBox message={error} /> : !data ? <Empty>Sem dados no período.</Empty> : (
+          <div className={`dash-grid ${editing?'editing':''}`}
+            onDragOver={(e)=>e.preventDefault()}
+            onDrop={()=>{ if(dragId.current && !draft.some(d=>d.id===dragId.current)) setDraft([...draft,{id:dragId.current,span:1}]); }}>
+            {shown.filter(it=>cards[it.id]).map(it => (
+              <div key={it.id} className={`dash-card span${Math.min(Math.max(it.span,1),4)}`}
+                draggable={editing}
+                onDragStart={() => { dragId.current = it.id; }}
+                onDragOver={(e)=>e.preventDefault()}
+                onDrop={(e)=>{ e.stopPropagation(); if(dragId.current && draft.some(d=>d.id===dragId.current)) move(dragId.current,it.id); else if(dragId.current) setDraft([...draft,{id:dragId.current,span:1}]); }}>
+                {cards[it.id]}
+                {editing && <>
+                  <button className="remove-card" title="Remover cartão" onClick={()=>setDraft(draft.filter(d=>d.id!==it.id))}>×</button>
+                  <button className="resize-handle" title="Redimensionar (clique alterna largura)"
+                    onClick={()=>setDraft(draft.map(d=>d.id===it.id?{...d,span:d.span>=4?1:d.span+1}:d))}>⤡</button>
+                </>}
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="muted" style={{marginTop:14}}>Vendas sem UTM no período/filtros: {fmtInt(data?.noUtmSales ?? 0)} — sem atribuição, nunca inventadas.</p>
+      </div>
     </div>
   );
 }

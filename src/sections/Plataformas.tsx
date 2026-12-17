@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type PlatformRow, type MetaConnection } from '../lib/api';
 import { fmtBRL, fmtDateTime, fmtInt, fmtPct, fmtRatio, todayISO } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, Toggle, useConfirm, Badge } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, Toggle, useConfirm, Badge, PeriodFilter } from '../components/ui';
 
 const LEVELS = [
   { id: 'account', label: 'Contas' },
@@ -11,7 +11,7 @@ const LEVELS = [
 ] as const;
 type Level = (typeof LEVELS)[number]['id'];
 
-const PLATFORM_LABEL: Record<string, string> = { meta: 'Meta', tiktok: 'TikTok', kwai: 'Kwai' };
+const PLATFORM_LABEL: Record<string, string> = { meta: 'Meta', tiktok: 'TikTok', kwai: 'Kwai', google: 'Google', taboola: 'Taboola' };
 const LEVEL_LABEL: Record<Level, string> = { account: 'Conta', campaign: 'Campanha', adset: 'Conjunto', ad: 'Anúncio' };
 const PAGE_SIZE = 100;
 
@@ -30,7 +30,7 @@ function relTime(iso: string): string {
   return fmtDateTime(iso);
 }
 
-export default function Plataforma({ platform, from, to, refreshKey }: { platform: string; from: string; to: string; refreshKey: number }) {
+export default function Plataforma({ platform, from, to, refreshKey, onPeriod, onRefresh }: { platform: string; from: string; to: string; refreshKey: number; onPeriod?: (f:string,t:string)=>void; onRefresh?: () => void }) {
   const [level, setLevel] = useState<Level>('campaign');
   const [rows, setRows] = useState<PlatformRow[]>([]);
   const [untracked, setUntracked] = useState(0);
@@ -48,13 +48,17 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
   const [statusFilter, setStatusFilter] = useState('qualquer');
   const [accountFilter, setAccountFilter] = useState('');
   const [productFilter, setProductFilter] = useState('');
-  const [sortKey, setSortKey] = useState<SortKey>('spendCents');
+  const [sortKey, setSortKey] = useState<SortKey>('profitCents');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(0);
   const [info, setInfo] = useState('');
   const [busyIds, setBusyIds] = useState<Set<number>>(new Set());
   const [actionLog, setActionLog] = useState<Array<{ id: number; action: string; name: string; beforeValue: string; afterValue: string; status: string; detail: string; createdAt: string }>>([]);
   const autoSyncTried = useRef(false);
+  const ALL_COLS = ['vendas','cpa','gastos','faturamento','lucro','roas','margem','roi','ic','cpi','cpc','ctr','cpm','impressoes','cliques','bidcap','gastomin','gastomax','cpv'];
+  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('va-cols-'+platform) || 'null') || ALL_COLS; } catch { return ALL_COLS; } });
+  const [showCols, setShowCols] = useState(false);
+  const [draftCols, setDraftCols] = useState<string[]>(cols);
   const { ask, node: confirmNode } = useConfirm();
 
   const load = () => {
@@ -285,6 +289,28 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
     </th>
   );
 
+  const COLDEF: Record<string,{label:string;key?:SortKey;cell:(r:PlatformRow&{cpvCents:number|null})=>React.ReactNode;total:()=>React.ReactNode}> = {
+    vendas:{label:'VENDAS',cell:r=>fmtInt(r.salesApproved),total:()=>fmtInt(filtered.reduce((a,r)=>a+r.salesApproved,0))},
+    cpa:{label:'CPA',cell:r=>fmtBRL(r.cpaCents),total:()=>fmtBRL(filtered.reduce((a,r)=>a+r.salesApproved,0)>0?Math.round(totals.spend/filtered.reduce((a,r)=>a+r.salesApproved,0)):null)},
+    gastos:{label:'GASTOS',key:'spendCents',cell:r=>fmtBRL(r.spendCents),total:()=>fmtBRL(totals.spend)},
+    faturamento:{label:'FATURAMENTO',key:'grossCents',cell:r=>fmtBRL(r.grossCents),total:()=>fmtBRL(totals.gross)},
+    lucro:{label:'LUCRO',key:'profitCents',cell:r=>fmtBRL(r.profitCents),total:()=>fmtBRL(totals.profit)},
+    roas:{label:'ROAS',key:'roas',cell:r=>fmtRatio(r.roas),total:()=>fmtRatio(totals.roas)},
+    margem:{label:'MARGEM',key:'marginPct',cell:r=>fmtPct(r.marginPct),total:()=>fmtPct(totals.margin)},
+    roi:{label:'ROI',key:'roiPct',cell:r=>fmtPct(r.roiPct),total:()=>fmtPct(totals.roi)},
+    ic:{label:'IC',key:'initiateCheckout',cell:r=>fmtInt(r.initiateCheckout),total:()=>fmtInt(totals.ic)},
+    cpi:{label:'CPI',key:'cpiCents',cell:r=>fmtBRL(r.cpiCents),total:()=>fmtBRL(totals.cpi)},
+    cpc:{label:'CPC',key:'cpcCents',cell:r=>fmtBRL(r.cpcCents),total:()=>fmtBRL(totals.cpc)},
+    ctr:{label:'CTR',key:'ctrPct',cell:r=>fmtPct(r.ctrPct),total:()=>fmtPct(totals.ctr)},
+    cpm:{label:'CPM',key:'cpmCents',cell:r=>fmtBRL(r.cpmCents),total:()=>fmtBRL(totals.cpm)},
+    impressoes:{label:'IMPRESSÕES',key:'impressions',cell:r=>fmtInt(r.impressions),total:()=>fmtInt(totals.impressions)},
+    cliques:{label:'CLIQUES',key:'clicks',cell:r=>fmtInt(r.clicks),total:()=>fmtInt(totals.clicks)},
+    bidcap:{label:'BID CAP',cell:()=> '—',total:()=>'—'},
+    gastomin:{label:'GASTO MÍNIMO',cell:()=> '—',total:()=>'—'},
+    gastomax:{label:'GASTO MÁXIMO',cell:()=> '—',total:()=>'—'},
+    cpv:{label:'CPV',key:'cpvCents',cell:r=>fmtBRL(r.cpvCents),total:()=>fmtBRL(totals.cpv)}
+  };
+
   return (
     <div>
       {confirmNode}
@@ -304,7 +330,12 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
           // A Meta NÃO tem gasto manual: o gasto vem somente do sync automático
           // do Gerenciador. TikTok/Kwai não têm conexão automática, então o
           // manual continua sendo o único jeito lá.
-          platform === 'meta' ? undefined : (
+          platform === 'meta' ? (
+            <div className="row">
+              <button className="gear-btn" title="Personalizar colunas" onClick={() => { setDraftCols(cols); setShowCols(true); }}>⚙</button>
+              <Btn variant="primary" onClick={() => onRefresh?.()}>Atualizar</Btn>
+            </div>
+          ) : (
             <div className="row">
               <Btn variant="primary" onClick={() => setShowSpend(true)}>
                 + Gasto manual
@@ -341,21 +372,22 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
                 anúncio vieram. Confira se o script de UTMs está na página de vendas.
               </div>
             )}
-            <div className="filter-bar">
+            <div className="filters">
+              <PeriodFilter from={from} to={to} onPeriod={onPeriod} />
               <label className="field">
                 <span className="field-label">Nome da {LEVEL_LABEL[level].toLowerCase()}</span>
                 <input value={nameFilter} onChange={(e) => setNameFilter(e.target.value)} placeholder="Buscar…" />
               </label>
               <label className="field">
-                <span className="field-label">Status</span>
+                <span className="field-label">Status da Campanha</span>
                 <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                   <option value="qualquer">Qualquer</option>
                   <option value="ativo">Ativa</option>
-                  <option value="pausado">Pausada</option>
+                  <option value="pausado">Pausada</option><option value="arquivada">Arquivada</option><option value="excluida">Excluída</option>
                 </select>
               </label>
               <label className="field">
-                <span className="field-label">Conta de anúncio</span>
+                <span className="field-label">Conta de Anúncio</span>
                 <select value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
                   <option value="">Todas</option>
                   {accountOptions.map((a) => (
@@ -400,7 +432,7 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
           <Empty>
             {platform === 'meta'
               ? 'Nenhuma linha neste nível/período. Conecte o Meta Ads em Integrações para trazer as campanhas do gerenciador.'
-              : 'Nenhuma linha neste nível/período. Cadastre um gasto manual ou importe vendas com UTMs.'}
+              : `${PLATFORM_LABEL[platform] ?? platform} não conectado — tabela vazia, Totais zerados. Cadastre um gasto manual ou importe vendas com UTMs.`}
           </Empty>
         ) : platform === 'meta' ? (
           <>
@@ -408,30 +440,15 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
               <table>
                 <thead>
                   <tr>
-                    <th>
-                      <input type="checkbox" checked={selected.size === pageRows.length && pageRows.length > 0} onChange={() => setSelected(selected.size === pageRows.length ? new Set() : new Set(pageRows.map((r) => r.id)))} />
-                    </th>
-                    <th>Status</th>
+                    <th><input type="checkbox" checked={selected.size === pageRows.length && pageRows.length > 0} onChange={() => setSelected(selected.size === pageRows.length ? new Set() : new Set(pageRows.map((r) => r.id)))} /></th>
+                    <th>STATUS</th>
                     <th>{LEVEL_LABEL[level].toUpperCase()}</th>
-                    {(level === 'campaign' || level === 'adset') && (
-                      <th className="num" title="Orçamento diário na Meta — clique para editar">
-                        Orçamento/dia
-                      </th>
-                    )}
-                    {sortTh('Gastos', 'spendCents', 'Quanto você gastou com anúncios')}
-                    {sortTh('Faturamento', 'grossCents', 'Total das vendas aprovadas, já descontada a taxa do gateway')}
-                    {sortTh('Lucro', 'profitCents', 'Lucro = Faturamento Líquido − Gastos')}
-                    {sortTh('ROAS', 'roas', 'ROAS = Faturamento Bruto / Gastos')}
-                    {sortTh('Margem', 'marginPct', 'Margem = Lucro / Faturamento Líquido')}
-                    {sortTh('ROI', 'roiPct', 'ROI = Faturamento Líquido / Gastos')}
-                    {sortTh('IC', 'initiateCheckout', 'Quantas pessoas iniciaram o checkout')}
-                    {sortTh('CPI', 'cpiCents', 'Custo por início de checkout. CPI = Gastos / IC')}
-                    {sortTh('CPC', 'cpcCents', 'Custo médio por clique. CPC = Gastos / Cliques')}
-                    {sortTh('CTR', 'ctrPct', 'Taxa de cliques. CTR = Cliques / Impressões')}
-                    {sortTh('CPM', 'cpmCents', 'Custo por mil impressões')}
-                    {sortTh('Impressões', 'impressions', 'Quantas vezes o anúncio foi exibido')}
-                    {sortTh('Cliques', 'clicks', 'Quantos cliques o anúncio recebeu')}
-                    {sortTh('CPV', 'cpvCents', 'Custo por visualização de página. CPV = Gastos / PageViews')}
+                    {(level === 'adset' || level === 'ad') && <th>CAMPANHA</th>}
+                    {level === 'ad' && <th>CONJUNTO</th>}
+                    {(level === 'campaign' || level === 'adset') && <th className="num" title="Orçamento diário na Meta — clique para editar">ORÇAMENTO</th>}
+                    <th>ÚLT. ATUALIZAÇÃO</th>
+                    {cols.map(c => sortTh(COLDEF[c].label, COLDEF[c].key))}
+                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -456,7 +473,9 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
                           />
                         </span>
                       </td>
-                      <td>{levelName(r)}</td>
+                      <td>{level==='ad' && <span aria-hidden>🖼 </span>}{levelName(r)}{r.metaId && <div className="muted" style={{fontSize:11}}>ID {r.metaId}</div>}</td>
+                      {(level === 'adset' || level === 'ad') && <td>{r.campaignName}</td>}
+                      {level === 'ad' && <td>{r.adsetName}</td>}
                       {(level === 'campaign' || level === 'adset') && (
                         <td className="num">
                           {r.metaId && (r.budgetCents ?? 0) > 0 ? (
@@ -476,40 +495,17 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
                           )}
                         </td>
                       )}
-                      <td className="num">{fmtBRL(r.spendCents)}</td>
-                      <td className="num">{fmtBRL(r.grossCents)}</td>
-                      <td className="num">{fmtBRL(r.profitCents)}</td>
-                      <td className="num">{fmtRatio(r.roas)}</td>
-                      <td className="num">{fmtPct(r.marginPct)}</td>
-                      <td className="num">{fmtPct(r.roiPct)}</td>
-                      <td className="num">{fmtInt(r.initiateCheckout)}</td>
-                      <td className="num">{fmtBRL(r.cpiCents)}</td>
-                      <td className="num">{fmtBRL(r.cpcCents)}</td>
-                      <td className="num">{fmtPct(r.ctrPct)}</td>
-                      <td className="num">{fmtBRL(r.cpmCents)}</td>
-                      <td className="num">{fmtInt(r.impressions)}</td>
-                      <td className="num">{fmtInt(r.clicks)}</td>
-                      <td className="num">{fmtBRL(r.cpvCents)}</td>
+                      <td className="muted">{r.updatedAt ? relTime(r.updatedAt) : '—'}</td>
+                      {cols.map(c => <td key={c} className="num">{COLDEF[c].cell(r)}</td>)}
+                      <td><button className="gear-btn" title="Personalizar colunas" onClick={() => { setDraftCols(cols); setShowCols(true); }}>⚙</button></td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr>
-                    <td colSpan={level === 'campaign' || level === 'adset' ? 4 : 3}><strong>Total</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.spend)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.gross)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.profit)}</strong></td>
-                    <td className="num"><strong>{fmtRatio(totals.roas)}</strong></td>
-                    <td className="num"><strong>{fmtPct(totals.margin)}</strong></td>
-                    <td className="num"><strong>{fmtPct(totals.roi)}</strong></td>
-                    <td className="num"><strong>{fmtInt(totals.ic)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.cpi)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.cpc)}</strong></td>
-                    <td className="num"><strong>{fmtPct(totals.ctr)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.cpm)}</strong></td>
-                    <td className="num"><strong>{fmtInt(totals.impressions)}</strong></td>
-                    <td className="num"><strong>{fmtInt(totals.clicks)}</strong></td>
-                    <td className="num"><strong>{fmtBRL(totals.cpv)}</strong></td>
+                    <td colSpan={3 + ((level==='adset'||level==='ad')?1:0) + (level==='ad'?1:0) + ((level==='campaign'||level==='adset')?1:0) + 1}><strong>Totais</strong></td>
+                    {cols.map(c => <td key={c} className="num"><strong>{COLDEF[c].total()}</strong></td>)}
+                    <td></td>
                   </tr>
                 </tfoot>
               </table>
@@ -614,6 +610,21 @@ export default function Plataforma({ platform, from, to, refreshKey }: { platfor
         </Card>
       )}
 
+      {showCols && (
+        <Modal title="Personalizar colunas" onClose={() => setShowCols(false)}>
+          <div className="col-modal">
+            {ALL_COLS.map(c => (
+              <label key={c}><input type="checkbox" checked={draftCols.includes(c)}
+                onChange={(e)=>setDraftCols(e.target.checked?ALL_COLS.filter(x=>draftCols.includes(x)||x===c):draftCols.filter(x=>x!==c))} />
+                {COLDEF[c].label}{(c==='bidcap'||c==='gastomin'||c==='gastomax') && <span className="muted"> (sem dado na Meta — mostra —)</span>}</label>
+            ))}
+          </div>
+          <div className="row-end">
+            <Btn variant="ghost" onClick={() => setShowCols(false)}>Cancelar</Btn>
+            <Btn variant="primary" onClick={() => { setCols(draftCols); localStorage.setItem('va-cols-'+platform, JSON.stringify(draftCols)); setShowCols(false); }}>Salvar</Btn>
+          </div>
+        </Modal>
+      )}
       {showSpend && platform !== 'meta' && (
         <SpendForm
           platform={platform}

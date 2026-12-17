@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Tabs, Toggle, useConfirm } from '../components/ui';
 
 const ACTIONS = [
   { value: 'ativar', label: 'Ativar' },
@@ -22,6 +22,7 @@ export default function Regras() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [plat, setPlat] = useState('meta');
   const { ask, node: confirmNode } = useConfirm();
 
   const load = () => {
@@ -44,11 +45,12 @@ export default function Regras() {
       <Card
         title="Regras de automação"
         subtitle="Ações automáticas sobre campanhas, conjuntos ou anúncios quando uma métrica cruza o limite. A execução é registrada e limitada por dia."
-        actions={<Btn variant="primary" onClick={() => setShowForm(true)}>+ Regra</Btn>}
+        actions={<Btn variant="primary" onClick={() => setShowForm(true)}>Adicionar Regra</Btn>}
       >
+        <Tabs tabs={[{id:'meta',label:'Meta'},{id:'google',label:'Google'},{id:'kwai',label:'Kwai'},{id:'tiktok',label:'TikTok'},{id:'taboola',label:'Taboola'}]} value={plat} onChange={setPlat} />
         {loading ? (
           <p className="muted">Carregando…</p>
-        ) : rules.length === 0 ? (
+        ) : rules.filter(r=>(r.platform||'meta')===plat).length === 0 ? (
           <Empty>
             Nenhuma regra. Exemplo: pausar campanhas com CPA acima de R$ 25 nos últimos 7 dias, ou aumentar
             o orçamento de campanhas com ROAS acima de 2.
@@ -60,7 +62,7 @@ export default function Regras() {
                 <tr><th>Nome</th><th>Produto</th><th>Alvo</th><th>Ação</th><th>Condição</th><th>Período</th><th>Ativa</th><th></th></tr>
               </thead>
               <tbody>
-                {rules.map((r) => (
+                {rules.filter(r=>(r.platform||'meta')===plat).map((r) => (
                   <tr key={r.id}>
                     <td>{r.name}</td>
                     <td>{r.product || '—'}</td>
@@ -70,7 +72,7 @@ export default function Regras() {
                       {r.metric} {r.operator} {r.threshold}
                     </td>
                     <td>{r.periodDays} dias</td>
-                    <td><Badge tone={r.active ? 'good' : 'muted'}>{r.active ? 'Ativa' : 'Inativa'}</Badge></td>
+                    <td><Toggle checked={!!r.active} label={r.active?'Ativa':'Inativa'} onChange={async(v)=>{ await api.saveRule({...r,active:v}); load(); }} /></td>
                     <td>
                       <Btn
                         variant="ghost"

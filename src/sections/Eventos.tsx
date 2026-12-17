@@ -7,6 +7,7 @@ export default function Eventos({ from, to, refreshKey }: { from: string; to: st
   const [data, setData] = useState<Awaited<ReturnType<typeof api.events>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [tipo,setTipo]=useState('');
 
   useEffect(() => {
     setLoading(true);
@@ -35,6 +36,9 @@ export default function Eventos({ from, to, refreshKey }: { from: string; to: st
 
   return (
     <div>
+      <div className="filters"><label className="field"><span className="field-label">Tipo de evento</span>
+        <select value={tipo} onChange={e=>setTipo(e.target.value)}><option value="">Qualquer</option>
+        {['PageView','ViewContent','AddToCart','InitiateCheckout','Purchase'].map(t=><option key={t} value={t}>{t}</option>)}</select></label></div>
       <div className="grid grid-2">
         <Card title="Funil de eventos do pixel">
           <div className="funnel">
@@ -76,7 +80,7 @@ export default function Eventos({ from, to, refreshKey }: { from: string; to: st
                 <tr><th>Quando</th><th>Evento</th><th>Status</th><th>Detalhe</th></tr>
               </thead>
               <tbody>
-                {data.events.map((e) => (
+                {data.events.filter(e=>!tipo||e.eventName===tipo).map((e) => (
                   <tr key={e.id}>
                     <td>{fmtDateTime(e.occurredAt)}</td>
                     <td>{e.eventName}</td>

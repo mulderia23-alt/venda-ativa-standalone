@@ -18,6 +18,7 @@ export default function Utms({ from, to, refreshKey }: { from: string; to: strin
   const [rows, setRows] = useState<Awaited<ReturnType<typeof api.utms>>['rows']>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [q,setQ]=useState(''); const [fonte,setFonte]=useState('');
 
   useEffect(() => {
     setLoading(true);
@@ -58,7 +59,7 @@ export default function Utms({ from, to, refreshKey }: { from: string; to: strin
       actions={<Btn onClick={exportCsv}>Exportar CSV</Btn>}
     >
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
-      <div className="row" style={{ marginBottom: 12 }}>
+      <div className="filters">
         <label className="field" style={{ margin: 0 }}>
           <span className="field-label">Agrupar por</span>
           <select style={{ width: 260 }} value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
@@ -69,6 +70,8 @@ export default function Utms({ from, to, refreshKey }: { from: string; to: strin
             ))}
           </select>
         </label>
+        <label className="field"><span className="field-label">Produto / Fonte (filtrar linhas)</span><input placeholder="Qualquer" value={q} onChange={e=>setQ(e.target.value)} /></label>
+        <label className="field"><span className="field-label">Plataforma</span><select value={fonte} onChange={e=>setFonte(e.target.value)}><option value="">Qualquer</option><option value="meta">Meta</option><option value="google">Google</option><option value="kwai">Kwai</option><option value="tiktok">TikTok</option><option value="taboola">Taboola</option></select></label>
       </div>
       {loading ? (
         <p className="muted">Carregando…</p>
@@ -80,18 +83,18 @@ export default function Utms({ from, to, refreshKey }: { from: string; to: strin
             <thead>
               <tr>
                 <th>{GROUP_OPTIONS.find((o) => o.value === groupBy)?.label}</th>
-                <th className="num">Vendas</th>
+                <th className="num">VENDAS</th>
                 <th className="num">Gasto</th>
-                <th className="num">Bruto</th>
-                <th className="num">Líquido</th>
+                <th className="num">FAT. BRUTO</th>
+                <th className="num">FAT. LÍQUIDO</th>
                 <th className="num">Lucro</th>
                 <th className="num">ROAS</th>
                 <th className="num">CPA</th>
-                <th className="num">Cliques</th>
+                <th className="num">CLIQUES NO LINK</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {rows.filter(r=>(!q||r.name.toLowerCase().includes(q.toLowerCase()))&&(!fonte||r.name.toLowerCase().includes(fonte))).map((r) => (
                 <tr key={r.name}>
                   <td>{r.name}</td>
                   <td className="num">{fmtInt(r.sales)}</td>

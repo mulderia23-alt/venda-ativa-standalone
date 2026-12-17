@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type MetaConnection, type MetaAdAccount, type Pixel, type Webhook } from '../lib/api';
 import { fmtDateTime, buildUtmUrl } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, useConfirm } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, Tabs, useConfirm } from '../components/ui';
 
 const PLATFORMS = [
   { value: 'wiapy', label: 'Wiapy' },
@@ -51,6 +51,7 @@ export default function Integracoes() {
   const [showPixel, setShowPixel] = useState(false);
   const [editPixel, setEditPixel] = useState<Pixel | null>(null);
   const [copied, setCopied] = useState('');
+  const [tab, setTab] = useState('anuncios');
   const { ask, node: confirmNode } = useConfirm();
 
   const load = () => {
@@ -102,8 +103,10 @@ export default function Integracoes() {
     <div>
       {confirmNode}
       {copied && <p className="muted">Copiado: {copied}</p>}
+      <Tabs tabs={[{id:'anuncios',label:'Anúncios'},{id:'webhooks',label:'Webhooks'},{id:'utms',label:'UTMs'},{id:'pixel',label:'Pixel'},{id:'whatsapp',label:'WhatsApp'},{id:'testes',label:'Testes'}]} value={tab} onChange={setTab} />
+      {tab==='whatsapp' && <Empty>WhatsApp não conectado — sem integração real ainda.</Empty>}
 
-      <Card title="Contas de anúncios" actions={<Btn variant="primary" onClick={() => setShowAccount(true)}>+ Conta</Btn>}>
+      {tab==='anuncios' && <><Card title="Contas de anúncios" actions={<Btn variant="primary" onClick={() => setShowAccount(true)}>+ Conta</Btn>}>
         {data.accounts.length === 0 ? (
           <Empty>Nenhuma conta conectada. Cadastre a conta para organizar os gastos por plataforma.</Empty>
         ) : (
@@ -140,7 +143,7 @@ export default function Integracoes() {
         )}
       </Card>
 
-      <Card
+      </>}{tab==='webhooks' && <Card
         title="Webhooks de plataformas de venda"
         subtitle="Cada webhook tem sua própria URL de recebimento neste domínio. Cadastre essa URL na plataforma de vendas."
       >
@@ -176,9 +179,9 @@ export default function Integracoes() {
             </table>
           </div>
         )}
-      </Card>
+      </Card>}
 
-      <Card title="Pixels" subtitle="O token da Conversions API fica guardado no servidor e nunca é exibido. Prefira a variável de ambiente META_CAPI_TOKEN (veja o README)." actions={<Btn variant="primary" onClick={() => { setEditPixel(null); setShowPixel(true); }}>+ Pixel</Btn>}>
+      {tab==='pixel' && <Card title="Pixels" subtitle="O token da Conversions API fica guardado no servidor e nunca é exibido. Prefira a variável de ambiente META_CAPI_TOKEN (veja o README)." actions={<Btn variant="primary" onClick={() => { setEditPixel(null); setShowPixel(true); }}>+ Pixel</Btn>}>
         {data.pixels.length === 0 ? (
           <Empty>Nenhum pixel cadastrado. Clique em “+ Pixel” para conectar o pixel da Meta e enviar o Purchase de cada venda aprovada.</Empty>
         ) : (
@@ -208,12 +211,12 @@ export default function Integracoes() {
             </table>
           </div>
         )}
-      </Card>
+      </Card>}
 
-      <MetaAdsCard />
+      {tab==='anuncios' && <MetaAdsCard />}
 
-      <UtmGenerator />
-      <Testes lastPurchase={data.lastPurchase} lastWebhook={data.lastWebhook} />
+      {tab==='utms' && <UtmGenerator />}
+      {tab==='testes' && <Testes lastPurchase={data.lastPurchase} lastWebhook={data.lastWebhook} />}
 
       {showAccount && <AccountForm onClose={() => setShowAccount(false)} onSaved={() => { setShowAccount(false); load(); }} />}
       {showWebhook && <WebhookForm onClose={() => setShowWebhook(false)} onSaved={() => { setShowWebhook(false); load(); }} />}
@@ -716,6 +719,7 @@ function UtmGenerator() {
   const [base, setBase] = useState('https://pay.wiapy.com/myi965Q-LJP');
   const [utm, setUtm] = useState({ utm_source: 'facebook', utm_medium: 'cpc', utm_campaign: 'galinheiro', utm_content: '', utm_term: '', src: '' });
   const [copied, setCopied] = useState('');
+  const [tab, setTab] = useState('anuncios');
   const [showScript, setShowScript] = useState(false);
   const url = (() => {
     try {

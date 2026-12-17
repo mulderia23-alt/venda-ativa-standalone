@@ -1,11 +1,11 @@
 /* Venda Ativa — tema azul-marinho, inspirado na UTMify.
    Fundo #161d2f · superfícies #283046 · azul ativo #0559d7 · primário #5490ec. */
 :root {
-  --bg: #161d2f;
-  --surface: #283046;
-  --surface-2: #2f3a58;
-  --input-bg: #1d2440;
-  --border: #3b4767;
+  --bg: #0e1424;
+  --surface: #1b2438;
+  --surface-2: #232f4a;
+  --input-bg: #141c30;
+  --border: #2a3550;
   --text: #f2f4fa;
   --muted: #9aa6c2;
   --accent: #0559d7;
@@ -14,7 +14,7 @@
   --good: #4ade80;
   --bad: #f87171;
   --warn: #fbbf24;
-  --radius: 12px;
+  --radius: 8px;
 }
 
 * { box-sizing: border-box; }
@@ -257,3 +257,61 @@ pre.code { background: #141a2e; border: 1px solid var(--border); border-radius: 
 /* Botão com cara de link (ex.: orçamento editável na tela Meta) */
 .link-btn { background: none; border: none; padding: 0; color: var(--accent, #7aa5f8); cursor: pointer; font: inherit; text-decoration: underline; }
 .link-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* ===== Padrão UTMify (inventário 17/12) ===== */
+.sidebar{width:260px;padding:12px 10px;background:#131b2e}
+.sidebar.collapsed{width:64px;padding:12px 8px}
+.sidebar.collapsed .nav-label,.sidebar.collapsed .brand-text,.sidebar.collapsed .nav-section{display:none}
+.sidebar.collapsed .nav-item{justify-content:center;padding:0}
+.nav-item{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:999px;font-size:14px;white-space:nowrap}
+.nav-icon{width:18px;text-align:center;flex-shrink:0;font-size:15px}
+.nav-dot{margin-left:auto;width:8px;height:8px;border-radius:50%;background:#ef4444}
+.brand-row{display:flex;align-items:center;gap:8px;padding:2px 4px 14px}
+.collapse-btn{background:transparent;border:0;color:var(--muted);font-size:18px;padding:6px}
+.topbar{height:72px;min-height:72px;border-radius:0;border-left:0;border-right:0;border-top:0;background:transparent;padding:0 4px;margin-bottom:8px}
+.topbar h2{font-size:17px}
+.icon-btn{background:transparent;border:0;color:var(--muted);font-size:18px;padding:8px;border-radius:8px}
+.icon-btn:hover{background:var(--surface-2);color:var(--text)}
+.main{padding:0 24px 48px}
+.page-head{display:flex;align-items:center;gap:12px;margin:14px 0}
+.page-head h1{font-size:22px;margin:0}
+.filters{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin:10px 0 18px}
+.filters .field{margin:0;min-width:170px}
+.filters .field-label{font-size:12px;color:var(--muted);font-weight:500}
+.filters select,.filters input{height:40px}
+.switch{width:36px;height:20px;padding:2px}
+.switch-knob{width:14px;height:14px}
+.switch-on .switch-knob{transform:translateX(16px)}
+.stat{min-height:104px;border-radius:8px;padding:14px 16px;justify-content:flex-start}
+.stat-value{font-size:24px;margin-top:auto}
+.stat-label{text-transform:none;letter-spacing:0;font-size:13px;justify-content:space-between}
+.dash-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.dash-card{position:relative;min-width:0}
+.dash-card .card,.dash-card .stat{height:100%;margin:0}
+.span2{grid-column:span 2}.span3{grid-column:span 3}.span4{grid-column:span 4}
+.editing .dash-card{outline:1px dashed var(--primary);border-radius:8px;cursor:grab}
+.resize-handle{position:absolute;right:4px;bottom:4px;width:16px;height:16px;cursor:nwse-resize;color:var(--primary);font-size:12px;z-index:5;background:transparent;border:0}
+.remove-card{position:absolute;top:6px;right:28px;z-index:5;background:transparent;border:0;color:var(--bad);font-size:16px}
+.edit-bar{display:flex;align-items:center;gap:14px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.edit-bar .grow{flex:1;text-align:center;color:var(--muted);font-size:13px}
+.metrics-panel{width:340px;flex-shrink:0;background:#131b2e;border-right:1px solid var(--border);padding:16px 14px;position:sticky;top:0;height:100vh;overflow-y:auto}
+.metrics-panel h3{margin:0 0 12px}
+.acc-head{width:100%;display:flex;justify-content:space-between;background:transparent;border:0;color:var(--text);padding:10px 4px;font-weight:700}
+.metric-item{display:flex;gap:8px;align-items:center;padding:8px 10px;margin:4px 0;background:var(--surface);border:1px solid var(--border);border-radius:8px;cursor:grab;font-size:13px}
+.metric-item.used{opacity:.45}
+.funnel-grad{background:linear-gradient(120deg,#1d4ed8,#7c3aed 55%,#db2777);border:0}
+.funnel-grad .muted,.funnel-grad .meta-funnel-note{color:#e0e7ff}
+.hide-values .stat-value,.hide-values td.num,.hide-values .funnel-num{filter:blur(7px)}
+.toast{position:fixed;right:20px;bottom:20px;z-index:80;background:#7f1d1d;border:1px solid var(--bad);color:#fecaca;padding:12px 16px;border-radius:8px;max-width:380px}
+th{height:48px;font-size:11px} td{height:52px}
+.tabs button{height:38px;padding:0 18px}
+.gear-btn{background:transparent;border:0;color:var(--muted);font-size:17px}
+.col-modal{columns:2}
+.col-modal label{display:flex;gap:8px;align-items:center;padding:6px 0;break-inside:avoid}
+.ring{display:inline-flex;flex-direction:column;align-items:center;gap:4px;margin-right:18px}
+.ring b{width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--input-bg);border:6px solid var(--primary);font-size:13px}
+.hbar-row{display:grid;grid-template-columns:110px 1fr 70px;gap:10px;align-items:center;margin:8px 0;font-size:13px}
+.hbar{height:14px;background:var(--input-bg);border-radius:4px;overflow:hidden}.hbar i{display:block;height:100%;background:var(--primary)}
+@media(max-width:1100px){.dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.span3,.span4{grid-column:span 2}}
+
+.filters .field{min-width:0}.filters select{min-width:170px}.filters input[type=date]{width:150px}

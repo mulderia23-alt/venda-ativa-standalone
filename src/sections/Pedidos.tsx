@@ -80,16 +80,17 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
           </div>
         }
       >
-        <div className="row" style={{ marginBottom: 12 }}>
-          <select style={{ width: 170 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+        <div className="filters">
+          <label className="field"><span className="field-label">Status</span><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Qualquer</option><option value="aprovada">Aprovada</option><option value="pendente">Pendente</option><option value="reembolsada">Reembolsada</option><option value="chargeback">Chargeback</option></select></label>
+          <label className="field"><span className="field-label">Produto</span><input placeholder="Qualquer" value={product} onChange={(e) => setProduct(e.target.value)} /></label>
+          <label className="field"><span className="field-label">Buscar</span><input placeholder="E-mail, cliente ou UTM" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+          <select style={{ display: "none" }} value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Todos os status</option>
             <option value="aprovada">Aprovada</option>
             <option value="pendente">Pendente</option>
             <option value="reembolsada">Reembolsada</option>
             <option value="chargeback">Chargeback</option>
           </select>
-          <input style={{ width: 260 }} placeholder="Filtrar por produto" value={product} onChange={(e) => setProduct(e.target.value)} />
-          <input style={{ width: 260 }} placeholder="Buscar por e-mail, cliente ou UTM" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         {loading ? (
           <p className="muted">Carregando…</p>
@@ -98,47 +99,22 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
         ) : (
           <div className="table-wrap">
             <table>
-              <thead>
-                <tr>
-                  <th>Data</th>
-                  <th>Status</th>
-                  <th>Produto</th>
-                  <th>Pagamento</th>
-                  <th>Cliente</th>
-                  <th>UTM campanha</th>
-                  <th className="num">Valor</th>
-                  <th className="num">Bruto</th>
-                  <th className="num">Líquido</th>
-                  <th></th>
-                </tr>
-              </thead>
+              <thead><tr><th>DATA</th><th>STATUS</th><th>PRODUTO</th><th className="num">FAT. BRUTO</th><th className="num">FAT. LÍQUIDO</th><th>TIPO</th><th>E-MAIL</th><th>UTM_SOURCE</th><th>UTM_MEDIUM</th><th>UTM_CAMPAIGN</th><th>UTM_CONTENT</th><th>UTM_TERM</th><th>SRC</th><th>SCK</th><th></th></tr></thead>
               <tbody>
                 {orders.map((o) => (
                   <tr key={o.id}>
                     <td title={fmtDateTime(o.date)}>{fmtDate(o.date)}</td>
-                    <td>
-                      <Badge tone={o.status === 'aprovada' ? 'good' : o.status === 'pendente' ? 'warn' : 'bad'}>
-                        {STATUS_LABEL[o.status] ?? o.status}
-                      </Badge>
-                    </td>
-                    <td>
-                      {o.product}
-                      {o.isDemo && <Badge tone="warn"> DEMO</Badge>}
-                    </td>
-                    <td>{PAYMENT_LABEL[o.paymentType] ?? o.paymentType}</td>
-                    <td>{o.customerName || o.email}</td>
-                    <td>{o.utmCampaign || '—'}</td>
-                    <td className="num">{fmtBRL(o.amountCents)}</td>
-                    <td className="num">{fmtBRL(o.grossCents)}</td>
-                    <td className="num">{fmtBRL(o.netCents)}</td>
-                    <td>
-                      <Btn variant="ghost" onClick={() => remove(o)}>
-                        Excluir
-                      </Btn>
-                    </td>
+                    <td><Badge tone={o.status === 'aprovada' ? 'good' : o.status === 'pendente' ? 'warn' : 'bad'}>{STATUS_LABEL[o.status] ?? o.status}</Badge></td>
+                    <td>{o.product}{o.isDemo && <Badge tone="warn"> DEMO</Badge>}</td>
+                    <td className="num">{fmtBRL(o.grossCents)}</td><td className="num">{fmtBRL(o.netCents)}</td>
+                    <td>{PAYMENT_LABEL[o.paymentType] ?? o.paymentType}</td><td>{o.email || o.customerName || '—'}</td>
+                    <td>{o.utmSource || '—'}</td><td>{o.utmMedium || '—'}</td><td>{o.utmCampaign || '—'}</td>
+                    <td>{o.utmContent || '—'}</td><td>{o.utmTerm || '—'}</td><td>{o.src || '—'}</td><td>{(o as unknown as {sck?:string}).sck || '—'}</td>
+                    <td><Btn variant="ghost" onClick={() => remove(o)}>Excluir</Btn></td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot><tr><td colSpan={3}><strong>Totais ({orders.length})</strong></td><td className="num"><strong>{fmtBRL(orders.reduce((a,o)=>a+o.grossCents,0))}</strong></td><td className="num"><strong>{fmtBRL(orders.reduce((a,o)=>a+o.netCents,0))}</strong></td><td colSpan={10}></td></tr></tfoot>
             </table>
           </div>
         )}

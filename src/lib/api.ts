@@ -57,6 +57,7 @@ export interface PlatformRow {
   metaAccountId?: string;
   effectiveStatus?: string;
   budgetCents?: number;
+  updatedAt?: string;
   accountName: string;
   campaignName: string;
   adsetName: string;
@@ -187,7 +188,7 @@ export const api = {
   changePassword: (body: { currentPassword: string; newPassword: string; confirmPassword: string }) =>
     post<{ ok: boolean }>('/api/auth/change-password', body),
   health: () => get<{ ok: boolean }>('/api/health'),
-  summary: (from: string, to: string) =>
+  summary: (from: string, to: string, f: Record<string,string> = {}) =>
     get<{
       ok: boolean;
       summary: Summary;
@@ -204,7 +205,10 @@ export const api = {
       chargebackPct: number | null;
       salesByHour: number[];
       metaFunnel: MetaFunnel;
-    }>(`/api/summary?from=${from}&to=${to}`),
+      productCostsCents: number; refundedCents: number; chargebackCents: number;
+      approvalByPayment: Array<{name:string;total:number;approved:number;pct:number|null}>;
+      filterOptions: {products:string[];sources:string[];accounts:string[]};
+    }>(`/api/summary?from=${from}&to=${to}${Object.entries(f).filter(([,v])=>v).map(([k,v])=>`&${k}=${encodeURIComponent(v)}`).join('')}`),
   orders: (from: string, to: string, extra = '') =>
     get<{ ok: boolean; orders: Order[] }>(`/api/orders?from=${from}&to=${to}${extra}`),
   addOrder: (body: Record<string, unknown>) => post('/api/orders', body),
@@ -232,6 +236,7 @@ export const api = {
         status?: string;
         effectiveStatus?: string;
         budgetCents?: number;
+  updatedAt?: string;
       }>;
     }>('/api/platform/bulk', { ids, action, valueCents }),
   metaActionLog: () =>

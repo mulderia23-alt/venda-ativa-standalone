@@ -152,3 +152,43 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: Array<
     </div>
   );
 }
+
+export const PERIODS = [
+  { id: 'hoje', label: 'Hoje' }, { id: 'ontem', label: 'Ontem' },
+  { id: '7d', label: 'Últimos 7 dias' }, { id: '14d', label: 'Últimos 14 dias' },
+  { id: '30d', label: 'Últimos 30 dias' }, { id: 'mes', label: 'Este mês' },
+  { id: 'mespassado', label: 'Mês passado' }, { id: 'tudo', label: 'Todo o período' },
+  { id: 'custom', label: 'Personalizado' }
+];
+export function periodRange(id: string): [string, string] | null {
+  const iso = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const now = new Date(); const today = iso(now);
+  const shift = (n: number) => iso(new Date(Date.now() + n * 86400000));
+  switch (id) {
+    case 'hoje': return [today, today];
+    case 'ontem': return [shift(-1), shift(-1)];
+    case '7d': return [shift(-6), today];
+    case '14d': return [shift(-13), today];
+    case '30d': return [shift(-29), today];
+    case 'mes': return [iso(new Date(now.getFullYear(), now.getMonth(), 1)), today];
+    case 'mespassado': return [iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))];
+    case 'tudo': return ['2020-01-01', today];
+    default: return null;
+  }
+}
+export function PeriodFilter({ from, to, onPeriod }: { from: string; to: string; onPeriod?: (f: string, t: string) => void }) {
+  const [sel, setSel] = useState('hoje');
+  return (
+    <label className="field"><span className="field-label">Período de Visualização</span>
+      <span className="row">
+        <select value={sel} onChange={(e) => { setSel(e.target.value); const r = periodRange(e.target.value); if (r) onPeriod?.(r[0], r[1]); }}>
+          {PERIODS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+        </select>
+        {sel === 'custom' && <>
+          <input type="date" value={from} onChange={(e) => onPeriod?.(e.target.value, to)} aria-label="De" />
+          <input type="date" value={to} onChange={(e) => onPeriod?.(from, e.target.value)} aria-label="Até" />
+        </>}
+      </span>
+    </label>
+  );
+}

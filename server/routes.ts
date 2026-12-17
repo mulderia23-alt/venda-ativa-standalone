@@ -68,11 +68,12 @@ async function taxMaps(db: DB) {
 
 // Gasto do período: soma as linhas de nível "campaign"; se não houver nenhuma,
 // usa o nível "account" (evita dupla contagem).
-async function periodSpend(db: DB, from: Date, to: Date): Promise<number> {
-  const rows = await db
+async function periodSpend(db: DB, from: Date, to: Date, account = '', platform = ''): Promise<number> {
+  const all = await db
     .select()
     .from(schema.campaignMetrics)
     .where(and(gte(schema.campaignMetrics.date, from), lte(schema.campaignMetrics.date, to)));
+  const rows = all.filter((r) => (!account || r.accountName === account) && (!platform || r.platform === platform));
   const campaignRows = rows.filter((r) => r.level === 'campaign');
   const use = campaignRows.length > 0 ? campaignRows : rows.filter((r) => r.level === 'account');
   return use.reduce((s, r) => s + r.spendCents, 0);
@@ -189,7 +190,7 @@ route('POST', '/auth/change-password', async (db, req, res) => {
 });
 
 route('GET', '/health', async (_db, _req, res) => {
-  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'fase2-meta-control', time: new Date().toISOString() });
+  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'utmify-layout-v1', time: new Date().toISOString() });
 });
 
 // ------------------------------------------------------------------ resumo
@@ -199,10 +200,23 @@ route('GET', '/summary', async (db, req, res) => {
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
   const { feeMap, costMap, tax } = await taxMaps(db);
-  const orderRows = await db
+  const fProduct = q.get('product') || '';
+  const fSource = q.get('source') || '';
+  const fPlatform = q.get('platform') || '';
+  const fAccount = q.get('account') || '';
+  const fType = q.get('type') || ''; // status ou forma de pagamento
+  const platformAliases: Record<string, string[]> = { meta: ['fb','facebook','meta','instagram','ig'], google: ['google','gads'], tiktok: ['tiktok','tt'], kwai: ['kwai'], taboola: ['taboola'] };
+  const allOrderRows = await db
     .select()
     .from(schema.orders)
     .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const orderRows = allOrderRows.filter((o) => {
+    if (fProduct && o.product !== fProduct) return false;
+    if (fSource && (o.utmSource || o.src) !== fSource) return false;
+    if (fPlatform) { const src=(o.utmSource||o.src||'').toLowerCase(); if (!(platformAliases[fPlatform]||[fPlatform]).some(a=>src.includes(a))) return false; }
+    if (fType && o.status !== fType && o.paymentType !== fType) return false;
+    return true;
+  });
   const enriched = orderRows.map((o) =>
     enrichOrder(
       {
@@ -218,7 +232,7 @@ route('GET', '/summary', async (db, req, res) => {
       tax
     )
   );
-  const spendCents = await periodSpend(db, from, to);
+  const spendCents = await periodSpend(db, from, to, fAccount, fPlatform);
   const expenseRows = await db
     .select()
     .from(schema.expenses)
@@ -309,9 +323,24 @@ route('GET', '/summary', async (db, req, res) => {
     ordersApproved: summary.salesApproved
   });
 
+  const productCostsCents = approvedEnriched.reduce((s2,o)=>s2+o.productCostCents,0);
+  const refundedCents = enriched.filter(o=>o.status==='reembolsada').reduce((s2,o)=>s2+o.grossCents,0);
+  const chargebackCents = enriched.filter(o=>o.status==='chargeback').reduce((s2,o)=>s2+o.grossCents,0);
+  const approvalByPayment = ['cartao','pix','boleto','outros'].map((k)=>{
+    const rows2 = orderRows.filter(o=> k==='outros' ? !['cartao','pix','boleto'].includes(o.paymentType) : o.paymentType===k);
+    const ap = rows2.filter(o=>o.status==='aprovada').length;
+    return { name:k, total:rows2.length, approved:ap, pct: rows2.length? (ap/rows2.length)*100 : null };
+  });
+  const filterOptions = {
+    products:[...new Set(allOrderRows.map(o=>o.product).filter(Boolean))].sort(),
+    sources:[...new Set(allOrderRows.map(o=>o.utmSource||o.src).filter(Boolean))].sort(),
+  };
+  const accountRows = await db.select({name:schema.campaignMetrics.accountName}).from(schema.campaignMetrics).where(and(gte(schema.campaignMetrics.date,from),lte(schema.campaignMetrics.date,to)));
+  (filterOptions as Record<string,unknown>).accounts=[...new Set(accountRows.map(r=>r.name).filter(Boolean))].sort();
   return sendJson(res, 200, {
     ok: true,
     summary,
+    productCostsCents, refundedCents, chargebackCents, approvalByPayment, filterOptions,
     funnel,
     byProduct: byKey((o) => o.product),
     bySource: byKey((o) => o.utmSource || o.src),
@@ -629,6 +658,7 @@ route('GET', '/platform', async (db, req, res) => {
       metaAccountId: g.row.metaAccountId,
       effectiveStatus: g.row.effectiveStatus,
       budgetCents: g.row.budgetCents,
+      updatedAt: g.row.createdAt,
       accountName: g.row.accountName,
       campaignName: g.row.campaignName,
       adsetName: g.row.adsetName,
