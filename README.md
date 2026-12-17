@@ -240,9 +240,14 @@ Se preferir não usar o login, o campo manual continua embaixo do botão, sem mu
   por nível. As vendas continuam vindo do webhook da Wiapy e são cruzadas com o
   gasto pelo nome da campanha (igual à `utm_campaign`).
 - **Não é tempo real:** a Meta não empurra mudanças. A sincronização roda sozinha
-  **a cada 20 minutos** (Vercel Cron), ao abrir a tela Meta se o último sync tiver
-  mais de 10 min, e no botão **Sincronizar agora**. Para travar o cron com segredo,
-  cadastre `CRON_SECRET` na Vercel (a Vercel manda o header sozinha).
+  **a cada 20 minutos** por um **agendador externo nosso** chamando
+  `GET https://venda-ativa-standalone.vercel.app/api/meta/cron-sync`
+  (a conta Hobby da Vercel só permite cron diário, por isso não há `crons` no
+  `vercel.json`), ao abrir a tela Meta se o último sync tiver mais de 10 min, e no
+  botão **Sincronizar agora**. Se `CRON_SECRET` estiver cadastrado na Vercel, a
+  chamada externa precisa mandar o header `Authorization: Bearer <CRON_SECRET>`;
+  sem o segredo, a chamada é aceita, mas com trava de no máximo 1 sync a cada
+  15 minutos, para não abusar da Graph API.
 - O gasto manual continua funcionando nas telas TikTok/Kwai. **Na tela Meta não há
   gasto manual** — o gasto vem somente do sync automático do Gerenciador.
 - **Controle na tela Meta:** o interruptor de cada campanha/conjunto/anúncio

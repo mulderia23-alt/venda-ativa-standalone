@@ -1590,20 +1590,17 @@ route('POST', '/meta/sync', async (db, req, res) => {
   }
 });
 
-// Sync automático a cada 20 min (Vercel Cron, ver vercel.json). Rota pública
-// porque quem chama é a Vercel, sem cookie: se CRON_SECRET estiver
-// cadastrado, exige "Authorization: Bearer <CRON_SECRET>" (a Vercel manda
-// sozinha). Sem o segredo, aceita só chamada com cara de cron da Vercel e
-// mesmo assim no máximo 1 sync a cada 15 min — o pior caso de abuso é
-// sincronizar os próprios dados do dono um pouco antes da hora.
+// Sync automático a cada 20 min, chamado por agendador EXTERNO nosso
+// (a conta Hobby da Vercel só permite cron diário, então não há crons no
+// vercel.json). Rota pública porque quem chama não tem cookie: se
+// CRON_SECRET estiver cadastrado, exige "Authorization: Bearer
+// <CRON_SECRET>". Sem o segredo, aceita a chamada, mas no máximo 1 sync a
+// cada 15 min (trava abaixo) — o pior caso de abuso é sincronizar os
+// próprios dados do dono um pouco antes da hora, sem abusar da Graph API.
 route('GET', '/meta/cron-sync', async (db, req, res) => {
   const secret = (process.env.CRON_SECRET || '').trim();
   const auth = String(req.headers.authorization ?? '');
-  const ua = String(req.headers['user-agent'] ?? '');
-  const isVercelCron = ua.includes('vercel-cron') || req.headers['x-vercel-cron'] !== undefined;
-  if (secret) {
-    if (auth !== `Bearer ${secret}`) return sendError(res, 401, 'Não autorizado.');
-  } else if (!isVercelCron) {
+  if (secret && auth !== `Bearer ${secret}`) {
     return sendError(res, 401, 'Não autorizado.');
   }
   const conn = await loadMetaConnection(db);

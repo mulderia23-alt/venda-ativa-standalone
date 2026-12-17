@@ -157,11 +157,18 @@ const log = logCap.json?.log ?? [];
 check('log tem pausar/aumentar/definir/erro', log.length >= 4 && log.some((l: any) => l.action === 'pausar' && l.status === 'ok') && log.some((l: any) => l.status === 'erro'), JSON.stringify(log.map((l: any) => [l.action, l.status])));
 check('log guarda antes/depois do orçamento', log.some((l: any) => l.action === 'aumentar_orcamento' && l.beforeValue === '3000' && l.afterValue === '6000'));
 
-// ------------------------------------------- cron-sync: auth + trava 15 min
-const cronNoAuth = await callApi('GET', '/api/meta/cron-sync');
-check('cron-sync sem cara de cron → 401', cronNoAuth.status === 401, `status=${cronNoAuth.status}`);
-const cronRecent = await callApi('GET', '/api/meta/cron-sync', undefined, '', { 'user-agent': 'vercel-cron/1.0' });
-check('cron-sync com sync recente → pula (trava 15 min)', cronRecent.status === 200 && cronRecent.json?.skipped === true, JSON.stringify(cronRecent.json));
+// ------------------------------------------- cron-sync: externo + trava 15 min
+// Sem CRON_SECRET, o agendador externo nosso chama sem header: aceita, mas
+// a trava de 15 min impede sync repetido (sync acabou de rodar no teste).
+const cronExternal = await callApi('GET', '/api/meta/cron-sync');
+check('cron-sync externo sem segredo → aceita e pula (trava 15 min)', cronExternal.status === 200 && cronExternal.json?.skipped === true, `status=${cronExternal.status} ${JSON.stringify(cronExternal.json)}`);
+// Com CRON_SECRET definido, exige o header Bearer correto.
+process.env.CRON_SECRET = 'segredo-de-teste';
+const cronWrongSecret = await callApi('GET', '/api/meta/cron-sync');
+check('cron-sync com segredo e sem header → 401', cronWrongSecret.status === 401, `status=${cronWrongSecret.status}`);
+const cronRightSecret = await callApi('GET', '/api/meta/cron-sync', undefined, '', { authorization: 'Bearer segredo-de-teste' });
+check('cron-sync com header correto → aceita e pula (trava 15 min)', cronRightSecret.status === 200 && cronRightSecret.json?.skipped === true, `status=${cronRightSecret.status}`);
+delete process.env.CRON_SECRET;
 
 // ------------------------------------------- auto-sync ao abrir: trava 10 min
 const autoCap = await callApi('POST', '/api/meta/sync', { auto: true }, session);

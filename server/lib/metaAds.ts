@@ -11,7 +11,8 @@
 // anúncios) com status e orçamento, e insights diários (gasto, impressões,
 // cliques) dos últimos 30 dias, de TODAS as contas ligadas. Não é tempo real
 // — a Meta não empurra mudanças; a sincronização roda sozinha a cada 20 min
-// (Vercel Cron → POST /api/meta/cron-sync), ao abrir a tela Meta se o último
+// (agendador externo → GET /api/meta/cron-sync; a conta Hobby da Vercel só
+// permite cron diário), ao abrir a tela Meta se o último
 // sync tiver mais de 10 min, e no botão "Sincronizar agora" (Integrações).
 import { and, eq, gte, lte } from 'drizzle-orm';
 import * as schema from '../db/schema.js';
