@@ -1,5 +1,5 @@
 // Cotação para converter gasto/orçamento da moeda da conta Meta para BRL.
-// Fonte pública: AwesomeAPI (bid do dia). Cache em memória do processo;
+// Fonte pública: BCB PTAX (venda) para USD, AwesomeAPI como reserva. Cache em memória do processo;
 // se a fonte cair, usa a última cotação conhecida (stale) em vez de gravar
 // dólar como se fosse real. Sem nenhuma cotação conhecida, lança erro —
 // nunca converte no escuro.
@@ -32,6 +32,26 @@ export async function getFxRateToBrl(
   }
   const cached = cache.get(currency);
   if (cached && Date.now() - (fetchedAt.get(currency) ?? 0) < TTL_MS) return cached;
+  // USD: PTAX do Banco Central primeiro (AwesomeAPI limita IP de nuvem, 429).
+  if (currency === 'USD') {
+    try {
+      const fmt = (d: Date) => d.toLocaleDateString('en-US', { timeZone: 'America/Sao_Paulo' }).replace(/\//g, '-');
+      const end = new Date(); const start = new Date(Date.now() - 7 * 86400000);
+      const url = `https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial='${fmt(start)}'&@dataFinalCotacao='${fmt(end)}'&$orderby=dataHoraCotacao%20desc&$top=1&$format=json`;
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
+      const json = (await res.json().catch(() => null)) as { value?: Array<{ cotacaoVenda?: number; dataHoraCotacao?: string }> } | null;
+      const row = json?.value?.[0];
+      if (res.ok && row?.cotacaoVenda && row.cotacaoVenda > 0) {
+        const fx: FxRate = { currency, rate: row.cotacaoVenda, source: 'BCB PTAX (venda)', quotedAt: row.dataHoraCotacao ? new Date(row.dataHoraCotacao.replace(' ', 'T') + '-03:00').toISOString() : new Date().toISOString(), stale: false };
+        cache.set(currency, fx); fetchedAt.set(currency, Date.now());
+        return fx;
+      }
+      throw new Error(`PTAX indisponível (HTTP ${res.status})`);
+    } catch (e) {
+      if (cached) return { ...cached, stale: true };
+      // segue para AwesomeAPI como reserva
+    }
+  }
   try {
     const res = await fetchImpl(
       `https://economia.awesomeapi.com.br/json/last/${currency}-BRL`,
