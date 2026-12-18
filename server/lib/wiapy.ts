@@ -17,20 +17,32 @@
 // JSON bruto é sempre guardado para inspeção.
 import { z } from 'zod';
 
+// A Wiapy manda null (não ausência) nos campos opcionais que não se aplicam
+// — ex.: installments null em Pix/teste (rejeitado em 2026-12-17 21:28).
+// null = ausente nesses campos; id/status/amount seguem obrigatórios.
+const nullishNumber = (fallback: number) =>
+  z
+    .number()
+    .nullish()
+    .transform((v) => v ?? fallback);
+
 export const wiapyPaymentSchema = z
   .object({
     id: z.string(),
     status: z.enum(['paid', 'unpaid', 'credit_card_declined', 'refunded', 'chargedback']),
     amount: z.number(),
-    payment_method: z.enum(['pix', 'credit_card', 'boleto']).optional().default('pix'),
-    type: z.string().optional(),
-    installments: z.number().optional(),
-    fee: z.number().optional().default(0),
-    coupon_discount: z.number().optional().default(0),
-    payment_method_discount: z.number().optional().default(0),
-    orderbump_all_discount: z.number().optional().default(0),
-    dt_create: z.string().optional(),
-    dt_update: z.string().optional()
+    payment_method: z
+      .enum(['pix', 'credit_card', 'boleto'])
+      .nullish()
+      .transform((v) => v ?? 'pix'),
+    type: z.string().nullish(),
+    installments: nullishNumber(0),
+    fee: nullishNumber(0),
+    coupon_discount: nullishNumber(0),
+    payment_method_discount: nullishNumber(0),
+    orderbump_all_discount: nullishNumber(0),
+    dt_create: z.string().nullish(),
+    dt_update: z.string().nullish()
   })
   .passthrough();
 

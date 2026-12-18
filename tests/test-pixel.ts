@@ -183,5 +183,47 @@ const w2 = await webhookCall(payload);
 const purchases2 = (await db.select().from(schema.pixelEvents)).filter((r: any) => r.eventName === 'Purchase' && r.externalId === 'pag-teste-1');
 check('reenvio webhook não duplica Purchase', w2.json.ok === true && purchases2.length === 1);
 
+// Regressão 2026-12-17 21:28: teste da Wiapy manda installments null (e
+// vizinhos null) — era rejeitado ("Expected number, received null") e nenhum
+// pedido entrava. Payload no formato do teste: pendente → aprovada → reenvio.
+const wiapyTestPayload = (status: string) => ({
+  checkout: { amount: 2700, id: 'chk-kit-teste', orderbump: null, title: 'Kit do Anfitrião 5 Estrelas' },
+  customer: { document: null, email: 'teste@exemplo.com', id: null, mobile_phone: null, name: 'Teste Wiapy' },
+  payment: {
+    amount: 2700, coupon: null, coupon_discount: null, credit_card_interest_fee: null,
+    dt_create: new Date().toISOString(), dt_update: null, fee: null,
+    id: 'pag-wiapy-teste-null', installment_interest_rate: null, installments: null,
+    orderbump_all_discount: null, payment_method: 'pix', payment_method_discount: null,
+    pix_boleto: null, status, type: null
+  },
+  products: [{ id: 'prod-kit-teste', itens: null, title: 'Kit do Anfitrião 5 Estrelas', type: null }],
+  subscription: null,
+  tracking: {
+    fbc: null, fbp: null, ip: null, useragent: null,
+    utm_source: 'FB', utm_medium: 'Conjunto Kit|789', utm_campaign: 'Campanha Kit|123',
+    utm_content: 'Anúncio Kit|456', utm_term: null, src: null, sck: null, xcod: null
+  }
+});
+const wt1 = await webhookCall(wiapyTestPayload('unpaid'));
+check('teste Wiapy pendente installments null aceito', wt1.status === 200 && wt1.json.ok === true, JSON.stringify(wt1.json));
+const kitOrders1 = (await db.select().from(schema.orders)).filter((o: any) => o.externalId === 'pag-wiapy-teste-null');
+check('pedido pendente gravado em Pedidos com atribuição nome|id',
+  kitOrders1.length === 1 && kitOrders1[0].status === 'pendente' &&
+  kitOrders1[0].utmCampaign === 'Campanha Kit|123' && kitOrders1[0].utmMedium === 'Conjunto Kit|789' &&
+  kitOrders1[0].utmContent === 'Anúncio Kit|456');
+const kitPurchases1 = (await db.select().from(schema.pixelEvents)).filter((r: any) => r.eventName === 'Purchase' && r.externalId === 'pag-wiapy-teste-null');
+check('sem Purchase em pendente (só aprovadas)', kitPurchases1.length === 0);
+const wt2 = await webhookCall(wiapyTestPayload('paid'));
+check('teste Wiapy aprovado installments null aceito', wt2.status === 200 && wt2.json.ok === true, JSON.stringify(wt2.json));
+const kitOrders2 = (await db.select().from(schema.orders)).filter((o: any) => o.externalId === 'pag-wiapy-teste-null');
+check('mesmo pedido vira aprovada sem duplicar', kitOrders2.length === 1 && kitOrders2[0].status === 'aprovada');
+const kitPurchases2 = (await db.select().from(schema.pixelEvents)).filter((r: any) => r.eventName === 'Purchase' && r.externalId === 'pag-wiapy-teste-null');
+check('Purchase 1x na aprovada', kitPurchases2.length === 1);
+const wt3 = await webhookCall(wiapyTestPayload('paid'));
+const kitOrders3 = (await db.select().from(schema.orders)).filter((o: any) => o.externalId === 'pag-wiapy-teste-null');
+const kitPurchases3 = (await db.select().from(schema.pixelEvents)).filter((r: any) => r.eventName === 'Purchase' && r.externalId === 'pag-wiapy-teste-null');
+check('reenvio do teste não duplica pedido nem Purchase',
+  wt3.json.ok === true && kitOrders3.length === 1 && kitPurchases3.length === 1);
+
 console.log(failures ? `\n${failures} FALHA(S)` : '\nTODOS OS TESTES PASSARAM');
 process.exit(failures ? 1 : 0);
