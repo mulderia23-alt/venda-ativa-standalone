@@ -261,7 +261,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const editBudget = (r: PlatformRow) => {
     const atual = ((r.budgetCents ?? 0) / 100).toFixed(2).replace('.', ',');
     const input = window.prompt(
-      `Orçamento diário de "${levelName(r)}" (R$):`,
+      `Orçamento diário de "${levelName(r)}" em R$ (convertido para a moeda da conta na Meta):`,
       atual
     );
     if (input === null) return;

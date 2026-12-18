@@ -17,6 +17,7 @@
 import { and, eq, gte, lte } from 'drizzle-orm';
 import * as schema from '../db/schema.js';
 import type { DB } from '../db/client.js';
+import { getFxRateToBrl, convertCentsToBrl, type FxRate } from './fx.js';
 
 export const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -101,6 +102,7 @@ export interface MetaAdAccount {
   id: string; // só números, sem "act_"
   name: string;
   accountStatus: number; // 1 = ativa, 2 = desabilitada, ...
+  currency?: string; // moeda da conta (USD, BRL, ...) — gasto/orçamento vêm nela
 }
 
 // account_status da Meta → rótulo pt-BR (como a UTMify mostra).
@@ -132,7 +134,7 @@ export interface MetaClient {
   testConnection(
     token: string,
     adAccountId: string
-  ): Promise<{ accountName: string; accountStatus: string }>;
+  ): Promise<{ accountName: string; accountStatus: string; currency: string }>;
   // Perfil do Facebook dono do token (OAuth): id + nome.
   fetchProfile(token: string): Promise<{ id: string; name: string }>;
   // Todas as contas de anúncio do perfil (OAuth ou token com acesso).
@@ -347,12 +349,13 @@ function idOf(value: unknown): string {
 export const realMetaClient: MetaClient = {
   async testConnection(token, adAccountId) {
     const id = normalizeAdAccountId(adAccountId);
-    const row = (await graphGet(`/${id}`, token, { fields: 'name,account_status' })) as {
+    const row = (await graphGet(`/${id}`, token, { fields: 'name,account_status,currency' })) as {
       name?: string;
       account_status?: number;
+      currency?: string;
     };
     if (!row?.name) throw new MetaApiError('A Meta não devolveu o nome da conta — confira o ID e o token.');
-    return { accountName: row.name, accountStatus: String(row.account_status ?? '') };
+    return { accountName: row.name, accountStatus: String(row.account_status ?? ''), currency: String(row.currency ?? 'BRL').toUpperCase() };
   },
 
   async fetchProfile(token) {
@@ -366,7 +369,7 @@ export const realMetaClient: MetaClient = {
 
   async listAdAccounts(token) {
     const rows = await graphList<Record<string, unknown>>('/me/adaccounts', token, {
-      fields: 'id,name,account_status',
+      fields: 'id,name,account_status,currency',
       limit: '100'
     });
     return rows
@@ -374,7 +377,8 @@ export const realMetaClient: MetaClient = {
       .map((r) => ({
         id: String(r.id),
         name: String(r.name ?? ''),
-        accountStatus: typeof r.account_status === 'number' ? r.account_status : Number(r.account_status ?? 2)
+        accountStatus: typeof r.account_status === 'number' ? r.account_status : Number(r.account_status ?? 2),
+        currency: String(r.currency ?? 'BRL').toUpperCase()
       }));
   },
 
@@ -486,6 +490,7 @@ export const realMetaClient: MetaClient = {
 export interface SyncOptions {
   from?: string; // YYYY-MM-DD; padrão: 30 dias atrás
   to?: string; // YYYY-MM-DD; padrão: hoje
+  fxRates?: Record<string, number>; // cotação forçada (testes); padrão: fonte pública
 }
 
 export interface SyncResult {
@@ -499,6 +504,7 @@ export interface SyncResult {
   updated: number;
   skippedDemo: number;
   errors: string[]; // falhas por conta (a conta é pulada e as demais continuam)
+  currencies: Array<{ account: string; currency: string; rateToBrl: number; source: string; quotedAt: string; stale: boolean }>;
 }
 
 interface UpsertRow {
@@ -550,8 +556,9 @@ async function syncOneAccount(
   adAccountId: string,
   from: string,
   to: string,
-  byKey: Map<string, typeof schema.campaignMetrics.$inferSelect>
-): Promise<AccountSyncCounters> {
+  byKey: Map<string, typeof schema.campaignMetrics.$inferSelect>,
+  fxRates?: Record<string, number>
+): Promise<AccountSyncCounters & { currency: string; fx: FxRate }> {
   const counters: AccountSyncCounters = {
     campaigns: 0,
     adsets: 0,
@@ -567,6 +574,14 @@ async function syncOneAccount(
   const test = await client.testConnection(token, adAccountId);
   const accountName = test.accountName;
   const accountStatus = test.accountStatus;
+  // Moeda da conta: spend (insights) e daily_budget vêm NELA (ex.: USD).
+  // O painel é em BRL — converte tudo antes de gravar.
+  const currency = String(test.currency ?? 'BRL').toUpperCase();
+  const forced = fxRates?.[currency];
+  const fx: FxRate = forced
+    ? { currency, rate: forced, source: 'cotação forçada (teste)', quotedAt: new Date().toISOString(), stale: false }
+    : await getFxRateToBrl(currency);
+  const conv = (cents: number) => convertCentsToBrl(cents, fx.rate);
 
   // 2) Busca estrutura + insights ANTES de escrever qualquer linha.
   const [campaigns, adsets, ads] = await Promise.all([
@@ -602,7 +617,7 @@ async function syncOneAccount(
       adName: '',
       date: insightDateToTimestamp(ins.date),
       status: accountStatus === '1' ? 'ativo' : 'pausado',
-      spendCents: ins.spendCents,
+      spendCents: conv(ins.spendCents),
       budgetCents: 0,
       impressions: ins.impressions,
       clicks: ins.clicks
@@ -621,8 +636,8 @@ async function syncOneAccount(
       adName: '',
       date: insightDateToTimestamp(ins.date),
       status: c ? metaStatusToPanel(c.effectiveStatus || c.status) : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: c ? c.dailyBudgetCents || c.lifetimeBudgetCents : 0,
+      spendCents: conv(ins.spendCents),
+      budgetCents: c ? conv(c.dailyBudgetCents || c.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
       clicks: ins.clicks
     });
@@ -641,8 +656,8 @@ async function syncOneAccount(
       adName: '',
       date: insightDateToTimestamp(ins.date),
       status: a ? metaStatusToPanel(a.effectiveStatus || a.status) : 'pausado',
-      spendCents: ins.spendCents,
-      budgetCents: a ? a.dailyBudgetCents || a.lifetimeBudgetCents : 0,
+      spendCents: conv(ins.spendCents),
+      budgetCents: a ? conv(a.dailyBudgetCents || a.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
       clicks: ins.clicks
     });
@@ -666,7 +681,7 @@ async function syncOneAccount(
       adName: ad?.name ?? ins.adName ?? '',
       date: insightDateToTimestamp(ins.date),
       status: ad ? metaStatusToPanel(ad.effectiveStatus || ad.status) : 'pausado',
-      spendCents: ins.spendCents,
+      spendCents: conv(ins.spendCents),
       budgetCents: 0,
       impressions: ins.impressions,
       clicks: ins.clicks
@@ -704,7 +719,7 @@ async function syncOneAccount(
         ...base, level: 'campaign', metaId: c.id, effectiveStatus: c.effectiveStatus,
         campaignName: c.name, adsetName: '', adName: '',
         status: metaStatusToPanel(c.effectiveStatus || c.status),
-        budgetCents: c.dailyBudgetCents || c.lifetimeBudgetCents
+        budgetCents: conv(c.dailyBudgetCents || c.lifetimeBudgetCents)
       });
     }
     for (const a of adsets) {
@@ -713,7 +728,7 @@ async function syncOneAccount(
         ...base, level: 'adset', metaId: a.id, effectiveStatus: a.effectiveStatus,
         campaignName: campaignById.get(a.campaignId)?.name ?? '', adsetName: a.name, adName: '',
         status: metaStatusToPanel(a.effectiveStatus || a.status),
-        budgetCents: a.dailyBudgetCents || a.lifetimeBudgetCents
+        budgetCents: conv(a.dailyBudgetCents || a.lifetimeBudgetCents)
       });
     }
     for (const ad of ads) {
@@ -781,7 +796,7 @@ async function syncOneAccount(
       counters.inserted++;
     }
   }
-  return counters;
+  return { ...counters, currency, fx };
 }
 
 // Sincroniza TODAS as contas de anúncio ligadas no perfil (interruptores em
@@ -869,15 +884,17 @@ export async function syncMetaAds(
     inserted: 0,
     updated: 0,
     skippedDemo: 0,
-    errors: []
+    errors: [],
+    currencies: []
   };
   const allDays = new Set<string>();
   let firstAccountName = '';
 
   for (const accountId of accountIds) {
     try {
-      const c = await syncOneAccount(db, client, token, accountId, from, to, byKey);
+      const c = await syncOneAccount(db, client, token, accountId, from, to, byKey, opts.fxRates);
       total.accounts++;
+      total.currencies.push({ account: accountId, currency: c.currency, rateToBrl: c.fx.rate, source: c.fx.source, quotedAt: c.fx.quotedAt, stale: c.fx.stale });
       total.campaigns += c.campaigns;
       total.adsets += c.adsets;
       total.ads += c.ads;

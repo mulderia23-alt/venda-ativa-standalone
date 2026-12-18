@@ -39,7 +39,9 @@ const graphCalls: Array<{ method: string; url: string; body: string }> = [];
   let payload: unknown;
   let ok = true;
   const objMatch = url.match(/graph\.facebook\.com\/v21\.0\/(\d+)(\?|$)/);
-  if (url.includes('/act_555/campaigns')) {
+  if (url.includes('/act_555?')) {
+    payload = { name: 'AD4', account_status: 1, currency: 'BRL' };
+  } else if (url.includes('/act_555/campaigns')) {
     // daily_budget já vem em centavos da Graph: "5000" = R$ 50,00
     payload = { data: [{ id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }] };
   } else if (objMatch && metaObjects[objMatch[1]]) {

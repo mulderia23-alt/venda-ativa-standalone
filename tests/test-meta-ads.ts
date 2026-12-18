@@ -62,7 +62,7 @@ const fixture = {
 };
 
 const mockClient: metaAds.MetaClient = {
-  testConnection: async () => ({ accountName: 'Conta Teste', accountStatus: '1' }),
+  testConnection: async () => ({ accountName: 'Conta Teste', accountStatus: '1', currency: 'BRL' }),
   fetchProfile: async () => ({ id: '999', name: 'Perfil Teste' }),
   listAdAccounts: async () => [{ id: '6931458613765', name: 'Conta Teste', accountStatus: 1 }],
   listCampaigns: async () => fixture.campaigns,
@@ -169,6 +169,17 @@ check('sync 2: 13 atualizadas', r2.updated === 13, `updated=${r2.updated}`);
 check('sync 2: 1 pulada (demo)', r2.skippedDemo === 1, `skippedDemo=${r2.skippedDemo}`);
 const rows2 = await metricsWhere();
 check('ainda 13 linhas reais (sem duplicatas)', rows2.length === 13, `rows=${rows2.length}`);
+
+// ------------------------------------------------- conta USD → BRL
+const usdClient: metaAds.MetaClient = {
+  ...mockClient,
+  testConnection: async () => ({ accountName: 'Conta Teste', accountStatus: '1', currency: 'USD' })
+};
+const rUsd = await metaAds.syncMetaAds(db, { from: '2026-12-07', to: '2026-12-08', fxRates: { USD: 5 } }, usdClient);
+const rowsUsd = await metricsWhere();
+const galUsd = rowsUsd.find((r) => r.level === 'campaign' && r.campaignName === 'galinheiro' && metaAds.dayKey(new Date(r.date)) === '2026-12-08');
+check('USD: gasto US$90,00 vira R$450,00 e orçamento US$50,00 vira R$250,00', !!galUsd && galUsd.spendCents === 45000 && galUsd.budgetCents === 25000, JSON.stringify(galUsd));
+check('USD: sync reporta moeda e cotação', rUsd.currencies[0]?.currency === 'USD' && rUsd.currencies[0]?.rateToBrl === 5, JSON.stringify(rUsd.currencies));
 
 // ------------------------------------------------- 3ª sync: valor mudou → atualiza
 fixture.insights.campaign.find((c) => c.campaignName === 'salmos' && c.date === '2026-12-08')!.spendCents = 3100;

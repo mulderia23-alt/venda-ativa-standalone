@@ -322,7 +322,8 @@ check(
 const mockClient: metaAds.MetaClient = {
   testConnection: async (_token, adAccountId) => ({
     accountName: `Conta-${adAccountId}`,
-    accountStatus: '1'
+    accountStatus: '1',
+    currency: 'BRL'
   }),
   fetchProfile: async () => ({ id: 'fb-user-1', name: 'Leandro Siqueira' }),
   listAdAccounts: async () => [],

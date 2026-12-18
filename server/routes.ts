@@ -25,6 +25,7 @@ import {
   realMetaClient,
   syncMetaAds
 } from './lib/metaAds.js';
+import { getFxRateToBrl, convertCentsToBrl, convertBrlCentsToCurrency } from './lib/fx.js';
 import {
   getMetaAppConfig,
   buildOAuthStartUrl,
@@ -1026,6 +1027,12 @@ route('POST', '/platform/bulk', async (db, req, res) => {
         let before = '';
         let after = '';
         let state;
+        // Moeda da conta: o painel digita/exibe BRL; a Meta recebe na moeda
+        // da conta (ex.: USD). Converte nos dois sentidos com a cotação do dia.
+        const acct = row.metaAccountId
+          ? await realMetaClient.testConnection(conn.accessToken, row.metaAccountId)
+          : { currency: 'BRL' };
+        const fx = await getFxRateToBrl(acct.currency);
         if (action === 'ativar' || action === 'pausar') {
           before = row.effectiveStatus || row.status;
           state = await realMetaClient.updateStatus(
@@ -1038,21 +1045,22 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           // Orçamento: relê o valor atual na Meta antes de somar/subtrair,
           // para não dobrar em cima de número velho do painel.
           const current = await realMetaClient.getObjectState(conn.accessToken, metaId);
-          const currentBudget = current.dailyBudgetCents || row.budgetCents;
+          const currentBudget = current.dailyBudgetCents; // centavos na moeda da conta
+          const valueInCurrency = convertBrlCentsToCurrency(value, fx.rate);
           const next =
             action === 'definir_orcamento'
-              ? value
+              ? valueInCurrency
               : action === 'aumentar_orcamento'
-                ? currentBudget + value
-                : currentBudget - value;
+                ? currentBudget + valueInCurrency
+                : currentBudget - valueInCurrency;
           if (next <= 0) {
             throw new Error(
               `Orçamento resultante seria ${next} centavos — a Meta exige valor maior que zero. Nada foi alterado.`
             );
           }
-          before = String(currentBudget);
+          before = String(convertCentsToBrl(currentBudget, fx.rate));
           state = await realMetaClient.updateDailyBudget(conn.accessToken, metaId, next);
-          after = String(state.dailyBudgetCents);
+          after = String(convertCentsToBrl(state.dailyBudgetCents, fx.rate));
         }
         const panelStatus =
           (state.effectiveStatus || state.status).toUpperCase() === 'ACTIVE' ? 'ativo' : 'pausado';
@@ -1062,7 +1070,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           .set({
             status: panelStatus,
             effectiveStatus: state.effectiveStatus,
-            budgetCents: state.dailyBudgetCents || state.lifetimeBudgetCents || row.budgetCents
+            budgetCents: convertCentsToBrl(state.dailyBudgetCents || state.lifetimeBudgetCents, fx.rate) || row.budgetCents
           })
           .where(eq(schema.campaignMetrics.metaId, metaId));
         await db.insert(schema.metaActionLog).values({
@@ -1073,7 +1081,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           beforeValue: before,
           afterValue: after,
           status: 'ok',
-          detail: 'Confirmado relendo o objeto na Meta.'
+          detail: `Confirmado relendo o objeto na Meta. Moeda da conta: ${fx.currency}, cotação ${fx.rate} BRL (${fx.source}).`
         });
         results.push({
           id: row.id,
@@ -1082,7 +1090,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           ok: true,
           status: panelStatus,
           effectiveStatus: state.effectiveStatus,
-          budgetCents: state.dailyBudgetCents
+          budgetCents: convertCentsToBrl(state.dailyBudgetCents, fx.rate)
         });
       } catch (e) {
         const message = (e as Error).message;
