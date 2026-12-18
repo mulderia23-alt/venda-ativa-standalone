@@ -488,7 +488,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                         >
                           <Toggle
                             checked={r.status === 'ativo'}
-                            disabled={!r.metaId || busyIds.has(r.id)}
+                            disabled={!r.metaId || r.id < 0 || busyIds.has(r.id)}
                             label={`Status: ${r.status}`}
                             onChange={(v) => toggleRow(r, v)}
                           />
@@ -499,7 +499,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                       {level === 'ad' && <td>{r.adsetName}</td>}
                       {(level === 'campaign' || level === 'adset') && (
                         <td className="num">
-                          {r.metaId && (r.budgetCents ?? 0) > 0 ? (
+                          {r.metaId && r.id > 0 && (r.budgetCents ?? 0) > 0 ? (
                             <button
                               type="button"
                               className="link-btn"

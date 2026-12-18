@@ -214,5 +214,50 @@ for (const [level, name] of [['campaign', 'campanha-cbo'], ['adset', 'conjunto-t
   }
 }
 
+// ------------------------------------------- IC do funil marca no criativo
+// Bug 18/12: funil marcava IC (pixel_events) e criativo marcava 0, porque
+// a linha só somava campaign_metrics.initiate_checkout (sync grava 0).
+for (const [content, campaign, medium] of [
+  ['IMG2|999', 'campanha-cbo|9002', 'conjunto-trauma'],
+  ['IMG2', 'campanha-cbo', 'conjunto-trauma'],
+  ['IMG3|998', 'campanha-cbo|9002', 'conjunto-trauma'], // só IC, sem gasto/sync
+  ['', '', ''] // sem UTM
+] as const) {
+  await db.insert(schema.pixelEvents).values({
+    eventName: 'InitiateCheckout', occurredAt: today, status: 'ok',
+    utmSource: 'FB', utmCampaign: campaign, utmMedium: medium, utmContent: content
+  });
+}
+// Criativo só com venda (sem linha do sync): IMG4.
+await db.insert(schema.orders).values({
+  externalId: 'wiapy-real-3', status: 'aprovada', product: 'Kit do Anfitrião 5 Estrelas',
+  paymentType: 'pix', amountCents: 2500, gatewayFeeCents: 187, date: today,
+  utmSource: 'FB', utmMedium: 'conjunto-trauma', utmCampaign: 'campanha-cbo|9002', utmContent: 'IMG4|997'
+});
+const adCap = await callApi('GET', '/api/platform?platform=meta&level=ad', undefined, session);
+const adRows = adCap.json?.rows ?? [];
+const img2Rows = adRows.filter((r: any) => r.adName === 'IMG2');
+check('IMG2: uma linha só (sync+evento sem duplicar), IC 2, vendas 2',
+  img2Rows.length === 1 && img2Rows[0].initiateCheckout === 2 && img2Rows[0].salesApproved === 2, JSON.stringify(img2Rows));
+const img3 = adRows.find((r: any) => r.adName === 'IMG3');
+check('IMG3 só com IC aparece: IC 1, gasto 0, vendas 0',
+  !!img3 && img3.initiateCheckout === 1 && img3.spendCents === 0 && img3.salesApproved === 0, JSON.stringify(img3));
+const img4 = adRows.find((r: any) => r.adName === 'IMG4');
+check('IMG4 só com venda aparece: vendas 1, IC 0',
+  !!img4 && img4.salesApproved === 1 && img4.initiateCheckout === 0, JSON.stringify(img4));
+const semUtm = adRows.find((r: any) => r.adName === 'sem UTM');
+check('IC sem UTM vira linha honesta "sem UTM": IC 1', !!semUtm && semUtm.initiateCheckout === 1, JSON.stringify(semUtm));
+check('soma IC dos criativos = IC do funil (4)',
+  adCap.json?.funnelInitiateCheckout === 4 && adCap.json?.rowsInitiateCheckout === 4 &&
+  adRows.reduce((s: number, r: any) => s + r.initiateCheckout, 0) === 4,
+  JSON.stringify({ funnel: adCap.json?.funnelInitiateCheckout, rows: adCap.json?.rowsInitiateCheckout }));
+for (const level of ['campaign', 'adset'] as const) {
+  const cap = await callApi('GET', `/api/platform?platform=meta&level=${level}`, undefined, session);
+  const rowsL = cap.json?.rows ?? [];
+  check(`${level}: soma IC das linhas = funil (4) e venda IMG4 incluída`,
+    cap.json?.rowsInitiateCheckout === 4 && rowsL.reduce((s: number, r: any) => s + r.salesApproved, 0) >= 3,
+    JSON.stringify(rowsL.map((r: any) => [r.campaignName, r.adsetName, r.initiateCheckout, r.salesApproved])));
+}
+
 console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} TESTE(S) FALHARAM`);
 process.exit(failures === 0 ? 0 : 1);

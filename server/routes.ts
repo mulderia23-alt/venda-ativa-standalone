@@ -779,6 +779,25 @@ route('GET', '/platform', async (db, req, res) => {
       ? rawOrders.filter((o) => scope.orderInScope(o.utmCampaign))
       : []
     : rawOrders;
+  // ICs do funil vêm de pixel_events (pixel da página). As linhas do sync
+  // Meta NUNCA trazem initiate_checkout (a Graph não é a fonte do IC aqui),
+  // então o IC de cada linha tem que ser atribuído destes eventos pelos
+  // UTMs — era o bug 18/12: funil marcava IC e criativo marcava 0.
+  const rawIcEvents = await db
+    .select()
+    .from(schema.pixelEvents)
+    .where(
+      and(
+        eq(schema.pixelEvents.eventName, 'InitiateCheckout'),
+        gte(schema.pixelEvents.occurredAt, from),
+        lte(schema.pixelEvents.occurredAt, to)
+      )
+    );
+  const icEvents = scope
+    ? scope.hasEnabled
+      ? rawIcEvents.filter((e) => scope.orderInScope(e.utmCampaign))
+      : []
+    : rawIcEvents;
   const keyOf = (r: (typeof rows)[number]) =>
     [r.accountName, r.campaignName, r.adsetName, r.adName].filter(Boolean).join(' / ');
   const groups = new Map<string, { row: (typeof rows)[number]; spendCents: number; impressions: number; clicks: number; initiateCheckout: number }>();
@@ -807,7 +826,8 @@ route('GET', '/platform', async (db, req, res) => {
         lte(schema.campaignMetrics.date, to)
       ))
     : [];
-  const orderMatchesRow = (o: (typeof orders)[number], row: (typeof rows)[number]): boolean => {
+  type UtmLike = { utmCampaign: string; utmMedium: string; utmContent: string };
+  const orderMatchesRow = (o: UtmLike, row: (typeof rows)[number]): boolean => {
     const campaignOk = !o.utmCampaign || utmMatches(o.utmCampaign, row.campaignName, level === 'campaign' ? row.metaId : '');
     if (level === 'account') {
       if (!o.utmCampaign) return true;
@@ -831,9 +851,115 @@ route('GET', '/platform', async (db, req, res) => {
     }
     // anúncio/criativo: utm_content = nome|id do criativo (ex.: IMG2)
     if (row.metaId && o.utmContent.split('|').some((p) => p.trim() === row.metaId)) return true;
-    return campaignOk && utmMatches(o.utmContent, row.adName, row.metaId);
+    if (campaignOk && utmMatches(o.utmContent, row.adName, row.metaId)) return true;
+    // Nome do criativo único entre as linhas: casa mesmo se o nome da
+    // campanha no UTM divergir do sincronizado (sem inventar se ambíguo).
+    if (utmMatches(o.utmContent, row.adName)) {
+      const sameName = new Set(rows.filter((r) => r.adName === row.adName).map((r) => keyOf(r)));
+      // Linhas sintéticas (evento/pedido) entram em `groups`, não em `rows`.
+      for (const g of groups.values()) if (g.row.adName === row.adName) sameName.add(keyOf(g.row));
+      return sameName.size === 1;
+    }
+    return false;
   };
-  const out = [...groups.values()].map((g) => {
+
+  // ---- linhas sintéticas: criativo/conjunto/campanha que só tem IC ou
+  // venda (sem gasto sincronizado) também aparece no painel, mesclado com
+  // a linha do sync quando ela existir (aí não cria nada — sem duplicar).
+  const utmName = (v: string) => (v || '').split('|')[0].trim();
+  const utmId = (v: string) => {
+    const parts = (v || '').split('|').map((p) => p.trim()).filter(Boolean);
+    return parts.find((p) => /^\d{5,}$/.test(p)) ?? '';
+  };
+  const relevantUtm = (o: UtmLike) =>
+    level === 'ad' ? o.utmContent : level === 'adset' ? o.utmMedium || o.utmContent : level === 'campaign' ? o.utmCampaign : '';
+  let syntheticSeq = 0;
+  const ensureSyntheticRow = (o: UtmLike) => {
+    if (level === 'account') return;
+    const existing = [...groups.values()].some((g) => orderMatchesRow(o, g.row));
+    if (existing) return;
+    const campaignName = utmName(o.utmCampaign);
+    const adsetName = level === 'campaign' ? '' : utmName(o.utmMedium);
+    const adName = level === 'ad' ? utmName(o.utmContent) : '';
+    const label = level === 'ad' ? adName : level === 'adset' ? adsetName || utmName(o.utmContent) : campaignName;
+    if (!label) return; // sem UTM do nível: vira linha "sem UTM" abaixo
+    const accountName = scope?.enabledNames.length === 1 ? scope.enabledNames[0] : '';
+    const row = {
+      id: -(++syntheticSeq),
+      platform,
+      level,
+      accountName,
+      campaignName,
+      adsetName: level === 'adset' && !adsetName ? label : adsetName,
+      adName,
+      date: now,
+      status: 'ativo',
+      metaId: utmId(relevantUtm(o)),
+      metaAccountId: '',
+      effectiveStatus: '',
+      spendCents: 0,
+      budgetCents: 0,
+      impressions: 0,
+      clicks: 0,
+      initiateCheckout: 0,
+      utmCampaign: o.utmCampaign,
+      utmMedium: o.utmMedium,
+      utmSource: '',
+      utmContent: o.utmContent,
+      utmTerm: '',
+      isDemo: false,
+      createdAt: now
+    } as (typeof rows)[number];
+    const k = keyOf(row);
+    if (!groups.has(k)) {
+      groups.set(k, { row, spendCents: 0, impressions: 0, clicks: 0, initiateCheckout: 0 });
+    }
+  };
+  for (const e of icEvents) ensureSyntheticRow(e);
+  for (const o of orders) if (o.status === 'aprovada') ensureSyntheticRow(o);
+  // IC sem UTM do nível: linha honesta "sem UTM" para a soma das linhas
+  // bater com o funil, sem inventar criativo.
+  const icWithoutUtm = icEvents.filter((e) => !relevantUtm(e)).length;
+  if (level !== 'account' && icWithoutUtm > 0 && (!scope || scope.hasEnabled)) {
+    const row = {
+      id: -(++syntheticSeq), platform, level,
+      accountName: scope?.enabledNames.length === 1 ? scope.enabledNames[0] : '',
+      campaignName: level === 'campaign' ? 'sem UTM' : '',
+      adsetName: level === 'adset' ? 'sem UTM' : '',
+      adName: level === 'ad' ? 'sem UTM' : '',
+      date: now, status: 'ativo', metaId: '', metaAccountId: '', effectiveStatus: '',
+      spendCents: 0, budgetCents: 0, impressions: 0, clicks: 0, initiateCheckout: 0,
+      utmCampaign: '', utmMedium: '', utmSource: '', utmContent: '', utmTerm: '',
+      isDemo: false, createdAt: now
+    } as (typeof rows)[number];
+    groups.set(keyOf(row) || `sem-utm-${level}`, {
+      row, spendCents: 0, impressions: 0, clicks: 0, initiateCheckout: icWithoutUtm
+    });
+  }
+
+  // Atribuição de IC: cada evento conta UMA vez, na melhor linha (ID >
+  // campanha+conjunto > nome). Empate ambíguo não duplica: cai na linha
+  // sintética do próprio UTM (criada acima quando não havia casamento).
+  const icByGroupKey = new Map<string, number>();
+  for (const e of icEvents) {
+    if (!relevantUtm(e)) continue; // já contado na linha "sem UTM"
+    const candidates = [...groups.entries()].filter(([, g]) => orderMatchesRow(e, g.row));
+    if (candidates.length === 0) continue;
+    const score = (row: (typeof rows)[number]) =>
+      (row.metaId && relevantUtm(e).split('|').some((p) => p.trim() === row.metaId) ? 4 : 0) +
+      (utmMatches(e.utmCampaign, row.campaignName) ? 2 : 0) +
+      (utmMatches(e.utmMedium, row.adsetName) ? 1 : 0);
+    candidates.sort((a, b) => score(b[1].row) - score(a[1].row));
+    const bestKey = candidates[0][0];
+    icByGroupKey.set(bestKey, (icByGroupKey.get(bestKey) ?? 0) + 1);
+  }
+  const out = [...groups.entries()].map(([groupKey, g]) => {
+    // IC da linha = IC manual lançado na linha (sync Meta grava 0) + ICs
+    // do pixel atribuídos pelo UTM. Soma das linhas = IC do funil.
+    const initiateCheckout =
+      g.initiateCheckout +
+      (icByGroupKey.get(groupKey) ?? 0) +
+      (level === 'account' && groups.size === 1 ? icEvents.length : 0);
     const approved = orders.filter(
       (o) => o.status === 'aprovada' && orderMatchesRow(o, g.row)
     );
@@ -871,7 +997,7 @@ route('GET', '/platform', async (db, req, res) => {
       spendCents: g.spendCents,
       impressions: g.impressions,
       clicks: g.clicks,
-      initiateCheckout: g.initiateCheckout,
+      initiateCheckout,
       salesApproved: approved.length,
       grossCents,
       netCents,
@@ -879,7 +1005,7 @@ route('GET', '/platform', async (db, req, res) => {
         spendCents: g.spendCents,
         impressions: g.impressions,
         clicks: g.clicks,
-        initiateCheckout: g.initiateCheckout,
+        initiateCheckout,
         salesApproved: approved.length,
         grossCents,
         netCents
@@ -921,6 +1047,10 @@ route('GET', '/platform', async (db, req, res) => {
   return sendJson(res, 200, {
     ok: true,
     rows: out,
+    // Conferência funil × linhas: soma do IC das linhas (sem IC manual)
+    // tem que bater com o IC do funil no mesmo período/escopo.
+    funnelInitiateCheckout: icEvents.length,
+    rowsInitiateCheckout: out.reduce((s, r) => s + r.initiateCheckout, 0),
     untrackedSales,
     pageViews,
     campaignProducts,
