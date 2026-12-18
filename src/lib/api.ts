@@ -86,10 +86,27 @@ export interface Pixel {
   id: number;
   platform: string;
   name: string;
+  publicId: string;
+  enabled: boolean;
   pixelId: string;
+  nickname: string;
+  testEventCode: string;
+  googleIcConversion: string;
+  googlePurchaseConversion: string;
+  tiktokDomain: string;
+  tiktokWebEvents: boolean;
+  leadEnabled: boolean;
+  addToCartEnabled: boolean;
+  initiateCheckoutEnabled: boolean;
+  icRuleType: string;
+  icRuleText: string;
+  keywordEnabled: boolean;
   purchaseTrigger: string;
   valueMode: string;
   checkoutEvent: string;
+  product: string;
+  ipMode: string;
+  checkoutDomains: string;
   accessTokenSet: boolean;
 }
 
@@ -283,9 +300,11 @@ export const api = {
   deleteWebhook: (id: number) => del(`/api/webhooks/${id}`),
   testWebhook: (id: number) => post(`/api/webhooks/${id}/test`),
   pixels: () => get<{ ok: boolean; pixels: Pixel[] }>('/api/pixels'),
-  savePixel: (body: Record<string, unknown>) => post('/api/pixels', body),
+  savePixel: (body: Record<string, unknown>) => post<{ ok: boolean; pixel: Pixel; snippet: string; utmScript: string }>('/api/pixels', body),
+  togglePixel: (id: number, enabled: boolean) => post(`/api/pixels/${id}/toggle`, { enabled }),
+  utmTemplates: () => get<{ ok: boolean; templates: Record<string, { label: string; template: string }>; utmScript: string }>('/api/utm-templates'),
   deletePixel: (id: number) => del(`/api/pixels/${id}`),
-  pixelSnippet: (id: number) => get<{ ok: boolean; snippet: string }>(`/api/pixels/${id}/snippet`),
+  pixelSnippet: (id: number) => get<{ ok: boolean; snippet: string; utmScript: string }>(`/api/pixels/${id}/snippet`),
   metaConnection: () =>
     get<{ ok: boolean; connection: MetaConnection | null }>('/api/meta/connection'),
   metaAccounts: () =>
@@ -333,7 +352,7 @@ export const api = {
       total: number;
       okCount: number;
       erroCount: number;
-      events: Array<{ id: number; eventName: string; occurredAt: string; status: string; detail: string }>;
+      events: Array<{ id: number; eventName: string; occurredAt: string; status: string; detail: string; url?: string; utmSource?: string; utmMedium?: string; utmCampaign?: string; utmContent?: string; utmTerm?: string; visitorId?: string }>;
       webhookEvents: Array<{ id: number; platform: string; eventLabel: string; status: string; receivedAt: string }>;
     }>(`/api/events?from=${from}&to=${to}`),
   notifications: () =>

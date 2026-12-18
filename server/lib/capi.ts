@@ -2,10 +2,12 @@
 // é aprovada. O token vem de META_CAPI_TOKEN (env) ou do token guardado no pixel
 // (campo mascarado na UI — nunca devolvido pela API). Sem token, nada é enviado.
 export interface PurchaseEventInput {
+  eventName?: string; // PageView | ViewContent | InitiateCheckout | AddToCart | Lead | Purchase
   pixelId: string;
   accessToken: string; // já resolvido (pixel ou env); vazio = não envia
   eventId: string; // id do pagamento — deduplicação na Meta
-  valueBrl: number; // valor em reais
+  valueBrl?: number; // valor em reais (opcional: 'não enviar')
+  testEventCode?: string;
   email?: string;
   phone?: string;
   fbc?: string;
@@ -21,10 +23,9 @@ export interface CapiResult {
   metaResponse?: unknown;
 }
 
+import { createHash } from 'node:crypto';
 function sha256(value: string): string {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const crypto = require('node:crypto');
-  return crypto.createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
+  return createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
 }
 
 export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<CapiResult> {
@@ -45,17 +46,17 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
   const body: Record<string, unknown> = {
     data: [
       {
-        event_name: 'Purchase',
+        event_name: input.eventName || 'Purchase',
         event_time: Math.floor(Date.now() / 1000),
         event_id: input.eventId,
         event_source_url: input.eventSourceUrl || undefined,
         action_source: 'website',
         user_data: userData,
-        custom_data: { currency: 'BRL', value: input.valueBrl }
+        custom_data: input.valueBrl == null ? { currency: 'BRL' } : { currency: 'BRL', value: input.valueBrl }
       }
     ]
   };
-  const testCode = process.env.META_TEST_EVENT_CODE;
+  const testCode = input.testEventCode || process.env.META_TEST_EVENT_CODE;
   if (testCode) body.test_event_code = testCode;
 
   const url = `https://graph.facebook.com/v19.0/${encodeURIComponent(input.pixelId)}/events?access_token=${encodeURIComponent(input.accessToken)}`;

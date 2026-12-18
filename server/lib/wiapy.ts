@@ -81,7 +81,10 @@ export const wiapyPayloadSchema = z
         utm_medium: z.string().nullable().optional(),
         utm_campaign: z.string().nullable().optional(),
         utm_content: z.string().nullable().optional(),
-        utm_term: z.string().nullable().optional()
+        utm_term: z.string().nullable().optional(),
+        src: z.string().nullable().optional(),
+        sck: z.string().nullable().optional(),
+        xcod: z.string().nullable().optional()
       })
       .passthrough()
       .nullable()
@@ -126,6 +129,8 @@ export interface MappedOrder {
   utmContent: string;
   utmTerm: string;
   src: string;
+  sck: string;
+  xcod: string;
   fbc: string;
   fbp: string;
   ip: string;
@@ -201,7 +206,9 @@ export function mapWiapyPayload(payload: unknown): MapResult {
       utmCampaign: str(tracking.utm_campaign),
       utmContent: str(tracking.utm_content),
       utmTerm: str(tracking.utm_term),
-      src: '',
+      src: str(tracking.src),
+      sck: str(tracking.sck),
+      xcod: str(tracking.xcod),
       fbc: str(tracking.fbc),
       fbp: str(tracking.fbp),
       ip: str(tracking.ip),

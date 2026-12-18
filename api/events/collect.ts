@@ -1,14 +1,20 @@
 // Coletor público de eventos da página de vendas: POST /api/events/collect
-// A página envia PageView, ViewContent e InitiateCheckout para cá (além do
-// pixel da Meta, que continua falando só com a Meta). O funil do Resumo conta
-// estas linhas — sem este endpoint ele fica zerado para sempre.
-// Público e sem login (é um beacon chamado por visitantes); aceita só os
-// eventos da lista e nunca devolve nada sensível. Não use para Purchase:
-// o Purchase é registrado pelo webhook da Wiapy / maybeSendPurchase.
+// O script remoto do pixel (server/lib/pixel.ts) envia PageView, ViewContent,
+// InitiateCheckout, AddToCart e Lead para cá, com UTMs, click IDs, fbc/fbp e
+// visitorId. Grava em pixel_events (tela Eventos + funil do Resumo), com
+// dedup mesmo visitante+evento em 30 min (modelo UTMify). Havendo pixel da
+// Meta cadastrado com ID+token, espelha o evento na Conversions API com o
+// MESMO event_id do navegador (dedup navegador+servidor na Meta).
+// Público e sem login (beacon de visitante); nunca devolve nada sensível e
+// o token nunca sai do servidor. Purchase NÃO entra por aqui: vem do
+// webhook da Wiapy (maybeSendPurchase).
+import { and, eq, gte } from 'drizzle-orm';
 import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
+import { sendPurchaseToMeta } from '../../server/lib/capi.js';
 
-const ALLOWED = new Set(['PageView', 'ViewContent', 'InitiateCheckout']);
+const ALLOWED = new Set(['PageView', 'ViewContent', 'InitiateCheckout', 'AddToCart', 'Lead']);
+const DEDUP_MINUTES = 30;
 
 function sendJson(res: any, status: number, body: Record<string, unknown>): void {
   res.status(status);
@@ -16,6 +22,8 @@ function sendJson(res: any, status: number, body: Record<string, unknown>): void
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.json(body);
 }
+
+const str = (v: unknown, max = 500) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 export default async function handler(req: any, res: any): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -31,28 +39,106 @@ export default async function handler(req: any, res: any): Promise<void> {
     return;
   }
   try {
-    // O beacon envia o JSON como text/plain (sem preflight); o Vercel pode
-    // entregar o corpo como string — faça o parse manual nesse caso.
-    let body = (req.body ?? {}) as Record<string, unknown>;
+    let body = (req.body ?? {}) as Record<string, any>;
     if (typeof body === 'string') {
       try {
-        body = JSON.parse(body) as Record<string, unknown>;
+        body = JSON.parse(body) as Record<string, any>;
       } catch {
         body = {};
       }
     }
-    const event = typeof body.event === 'string' ? body.event : '';
+    const event = str(body.event, 40);
     if (!ALLOWED.has(event)) {
       sendJson(res, 400, { ok: false, error: 'Evento inválido.' });
       return;
     }
-    const url = typeof body.url === 'string' ? body.url.slice(0, 200) : '';
     const db = await getDb();
+    const publicId = str(body.pixelId, 120);
+    const pixels = await db.select().from(schema.pixels);
+    const pixel = pixels.find((p) => p.publicId === publicId || String(p.id) === publicId) ?? null;
+    if (publicId && !pixel) {
+      sendJson(res, 404, { ok: false, error: 'Pixel não encontrado.' });
+      return;
+    }
+    if (pixel && !pixel.enabled) {
+      sendJson(res, 200, { ok: true, ignored: 'pixel desativado' });
+      return;
+    }
+    const visitorId = str(body.visitorId, 80);
+    const now = new Date();
+    if (visitorId) {
+      const since = new Date(now.getTime() - DEDUP_MINUTES * 60 * 1000);
+      const recent = await db
+        .select()
+        .from(schema.pixelEvents)
+        .where(
+          and(
+            eq(schema.pixelEvents.visitorId, visitorId),
+            eq(schema.pixelEvents.eventName, event),
+            gte(schema.pixelEvents.occurredAt, since)
+          )
+        );
+      if (recent.some((r) => (pixel ? r.pixelRefId === pixel.id : true))) {
+        sendJson(res, 200, { ok: true, deduped: true });
+        return;
+      }
+    }
+    const utms = (body.utms ?? {}) as Record<string, unknown>;
+    const clickIds = (body.clickIds ?? {}) as Record<string, unknown>;
+    const ipHeader = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || '';
+    const ip = str(Array.isArray(ipHeader) ? ipHeader[0] : ipHeader, 80).split(',')[0].trim();
+    const userAgent = str(req.headers['user-agent'], 300);
+    const url = str(body.url, 500);
+    const eventId = str(body.eventId, 120) || `${event.toLowerCase()}-${visitorId}-${now.getTime()}`;
+
+    let detail = url ? `pagina de vendas · ${url}` : 'pagina de vendas';
+    let status: 'ok' | 'erro' = 'ok';
+    if (pixel && pixel.platform === 'meta' && pixel.pixelId) {
+      const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+      if (token) {
+        const result = await sendPurchaseToMeta({
+          eventName: event,
+          pixelId: pixel.pixelId,
+          accessToken: token,
+          eventId,
+          testEventCode: pixel.testEventCode || undefined,
+          fbc: str(body.fbc, 200) || undefined,
+          fbp: str(body.fbp, 200) || undefined,
+          ip: pixel.ipMode === 'nao_enviar' ? undefined : ip || undefined,
+          userAgent: userAgent || undefined,
+          eventSourceUrl: url || undefined
+        });
+        detail = result.sent ? `Conversions API · ${url}` : `CAPI: ${result.reason} · ${url}`;
+        if (!result.sent) status = 'erro';
+      }
+    }
+
     await db.insert(schema.pixelEvents).values({
       eventName: event,
-      occurredAt: new Date(),
-      status: 'ok',
-      detail: url ? `pagina de vendas · ${url}` : 'pagina de vendas'
+      occurredAt: now,
+      status,
+      detail: detail.slice(0, 500),
+      pixelRefId: pixel?.id ?? null,
+      visitorId,
+      eventId,
+      url,
+      utmSource: str(utms.utm_source, 200),
+      utmMedium: str(utms.utm_medium, 200),
+      utmCampaign: str(utms.utm_campaign, 300),
+      utmContent: str(utms.utm_content, 300),
+      utmTerm: str(utms.utm_term, 200),
+      src: str(utms.src, 200),
+      sck: str(utms.sck, 200),
+      clickIds: {
+        fbclid: str(clickIds.fbclid, 300),
+        gclid: str(clickIds.gclid, 300),
+        kclid: str(clickIds.kclid, 300),
+        ttclid: str(clickIds.ttclid, 300)
+      },
+      fbc: str(body.fbc, 200),
+      fbp: str(body.fbp, 200),
+      ip,
+      userAgent
     });
     sendJson(res, 200, { ok: true });
   } catch (e) {

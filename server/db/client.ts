@@ -225,6 +225,7 @@ export async function seedIfEmpty(db: DB): Promise<void> {
     await db.insert(schema.pixels).values({
       platform: 'meta',
       name: 'Pixel Meta — Galinheiro',
+      publicId: 'galinheiro',
       pixelId: '1701449081574909',
       purchaseTrigger: 'aprovadas',
       valueMode: 'total',

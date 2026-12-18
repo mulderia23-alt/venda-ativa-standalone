@@ -20,32 +20,13 @@ const PLATFORMS = [
   { value: 'outra', label: 'Outra' }
 ];
 
-const UTM_SCRIPT = `<!-- Script de passagem de UTMs — cole no <head> da página de vendas.
-     Ele guarda as UTMs da URL e as repassa ao checkout, para chegarem no webhook. -->
-<script>
-(function () {
-  var params = new URLSearchParams(location.search);
-  var keys = ['utm_source','utm_medium','utm_campaign','utm_content','utm_term','src','sck','fbclid'];
-  var saved = {};
-  keys.forEach(function (k) { var v = params.get(k); if (v) saved[k] = v; });
-  if (Object.keys(saved).length) {
-    try { sessionStorage.setItem('va_utms', JSON.stringify(saved)); } catch (e) {}
-  } else {
-    try { saved = JSON.parse(sessionStorage.getItem('va_utms') || '{}'); } catch (e) { saved = {}; }
-  }
-  document.querySelectorAll('a[href*="pay.wiapy.com"]').forEach(function (a) {
-    var u = new URL(a.href);
-    Object.keys(saved).forEach(function (k) { u.searchParams.set(k, saved[k]); });
-    a.href = u.toString();
-  });
-})();
-</script>`;
+
 
 export default function Integracoes() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.integrations>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [snippet, setSnippet] = useState<{ pixel: Pixel; code: string } | null>(null);
+  const [snippet, setSnippet] = useState<{ pixel: Pixel; code: string; utmScript?: string } | null>(null);
   const [showAccount, setShowAccount] = useState(false);
   const [showWebhook, setShowWebhook] = useState(false);
   const [showPixel, setShowPixel] = useState(false);
@@ -80,7 +61,7 @@ export default function Integracoes() {
   const openSnippet = async (pixel: Pixel) => {
     try {
       const r = await api.pixelSnippet(pixel.id);
-      setSnippet({ pixel, code: r.snippet });
+      setSnippet({ pixel, code: r.snippet, utmScript: r.utmScript });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -181,24 +162,29 @@ export default function Integracoes() {
         )}
       </Card>}
 
-      {tab==='pixel' && <Card title="Pixels" subtitle="O token da Conversions API fica guardado no servidor e nunca é exibido. Prefira a variável de ambiente META_CAPI_TOKEN (veja o README)." actions={<Btn variant="primary" onClick={() => { setEditPixel(null); setShowPixel(true); }}>+ Pixel</Btn>}>
+      {tab==='pixel' && <Card title="Pixels" subtitle="Preencha os dados, confirme em Salvar Dados e o painel gera o Código do Pixel para colar na página. O token fica só no servidor, nunca na página." actions={<Btn variant="primary" onClick={() => { setEditPixel(null); setShowPixel(true); }}>Adicionar Pixel</Btn>}>
         {data.pixels.length === 0 ? (
-          <Empty>Nenhum pixel cadastrado. Clique em “+ Pixel” para conectar o pixel da Meta e enviar o Purchase de cada venda aprovada.</Empty>
+          <Empty>Nenhum pixel cadastrado. Clique em “Adicionar Pixel”, preencha os dados e confirme — o script da página é gerado na hora.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Nome</th><th>Plataforma</th><th>ID do pixel</th><th>Purchase</th><th>Valor</th><th>InitiateCheckout</th><th>Token</th><th></th></tr>
+                <tr><th>Nome</th><th>Tipo</th><th>Produto</th><th>Status</th><th>Purchase</th><th>Token</th><th></th></tr>
               </thead>
               <tbody>
                 {data.pixels.map((p) => (
                   <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.platform}</td>
-                    <td className="mono">{p.pixelId}</td>
-                    <td>{p.purchaseTrigger === 'aprovadas' ? 'Só aprovadas' : 'Pendentes + aprovadas'}</td>
-                    <td>{p.valueMode === 'total' ? 'Total' : 'Comissão'}</td>
-                    <td>{p.checkoutEvent === 'botao_pagina' ? 'Clique no botão' : p.checkoutEvent === 'pagina_checkout' ? 'Abertura do checkout' : 'Desativado'}</td>
+                    <td>{p.name}{p.nickname ? <span className="muted"> · {p.nickname}</span> : null}</td>
+                    <td style={{ textTransform: 'capitalize' }}>{p.platform}</td>
+                    <td>{p.product || 'Qualquer'}</td>
+                    <td>
+                      <span className="row" style={{ gap: 8 }}>
+                        <Toggle checked={p.enabled} label={`${p.enabled ? 'Desativar' : 'Ativar'} pixel ${p.name}`}
+                          onChange={async (v) => { await api.togglePixel(p.id, v); load(); }} />
+                        <Badge tone={p.enabled ? 'good' : 'muted'}>{p.enabled ? 'Ativado' : 'Desativado'}</Badge>
+                      </span>
+                    </td>
+                    <td>{p.purchaseTrigger === 'aprovadas' ? 'Só aprovadas' : p.purchaseTrigger === 'geradas' ? 'Só geradas' : 'Geradas e aprovadas'}</td>
                     <td><Badge tone={p.accessTokenSet ? 'good' : 'muted'}>{p.accessTokenSet ? 'Configurado (oculto)' : 'Não configurado'}</Badge></td>
                     <td>
                       <Btn variant="ghost" onClick={() => openSnippet(p)}>Ver código</Btn>{' '}
@@ -224,17 +210,30 @@ export default function Integracoes() {
         <PixelForm
           pixel={editPixel}
           onClose={() => setShowPixel(false)}
-          onSaved={() => { setShowPixel(false); load(); }}
+          onSaved={(saved) => {
+            setShowPixel(false);
+            load();
+            if (saved) setSnippet({ pixel: saved.pixel, code: saved.snippet, utmScript: saved.utmScript });
+          }}
         />
       )}
       {snippet && (
-        <Modal title={`Código do pixel — ${snippet.pixel.name}`} onClose={() => setSnippet(null)}>
-          <p className="muted">Cole no &lt;head&gt; da página de vendas. O token da Conversions API nunca vai no código da página.</p>
+        <Modal title={`Código do Pixel — ${snippet.pixel.name}`} onClose={() => setSnippet(null)}>
+          <p className="muted">Cole no &lt;head&gt; da página de vendas. PageView/ViewContent automáticos; InitiateCheckout pela regra configurada. O token nunca vai no código da página.</p>
           <pre className="code">{snippet.code}</pre>
           <div className="row-end">
-            <Btn onClick={() => copy('Código do pixel', snippet.code)}>Copiar código</Btn>
-            <Btn variant="primary" onClick={() => setSnippet(null)}>Fechar</Btn>
+            <Btn onClick={() => copy('Código do Pixel', snippet.code)}>Copiar</Btn>
           </div>
+          {snippet.utmScript && (
+            <>
+              <p className="muted" style={{ marginTop: 16 }}>Script de UTMs — captura as UTMs e repassa ao checkout da plataforma de venda (Wiapy), para a venda voltar atribuída à campanha/conjunto/anúncio:</p>
+              <pre className="code">{snippet.utmScript}</pre>
+              <div className="row-end">
+                <Btn onClick={() => copy('Script de UTMs', snippet.utmScript!)}>Copiar script de UTMs</Btn>
+                <Btn variant="primary" onClick={() => setSnippet(null)}>Fechar</Btn>
+              </div>
+            </>
+          )}
         </Modal>
       )}
     </div>
@@ -647,85 +646,161 @@ function WebhookForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   );
 }
 
-function PixelForm({ pixel, onClose, onSaved }: { pixel: Pixel | null; onClose: () => void; onSaved: () => void }) {
-  const [platform, setPlatform] = useState(pixel?.platform ?? 'meta');
-  const [name, setName] = useState(pixel?.name ?? '');
-  const [pixelId, setPixelId] = useState(pixel?.pixelId ?? '');
-  const [purchaseTrigger, setPurchaseTrigger] = useState(pixel?.purchaseTrigger ?? 'aprovadas');
-  const [valueMode, setValueMode] = useState(pixel?.valueMode ?? 'total');
-  const [checkoutEvent, setCheckoutEvent] = useState(pixel?.checkoutEvent ?? 'botao_pagina');
+function PixelForm({ pixel, onClose, onSaved }: { pixel: Pixel | null; onClose: () => void; onSaved: (saved?: { pixel: Pixel; snippet: string; utmScript: string }) => void }) {
+  const [f, setF] = useState({
+    platform: pixel?.platform ?? 'meta',
+    name: pixel?.name ?? '',
+    pixelId: pixel?.pixelId ?? '',
+    nickname: pixel?.nickname ?? '',
+    testEventCode: pixel?.testEventCode ?? '',
+    googleIcConversion: pixel?.googleIcConversion ?? '',
+    googlePurchaseConversion: pixel?.googlePurchaseConversion ?? '',
+    tiktokDomain: pixel?.tiktokDomain ?? '',
+    tiktokWebEvents: pixel?.tiktokWebEvents ?? false,
+    leadEnabled: pixel?.leadEnabled ?? false,
+    addToCartEnabled: pixel?.addToCartEnabled ?? false,
+    initiateCheckoutEnabled: pixel?.initiateCheckoutEnabled ?? true,
+    icRuleType: pixel?.icRuleType ?? 'contem_texto',
+    icRuleText: pixel?.icRuleText ?? 'COMPRAR AGORA',
+    keywordEnabled: pixel?.keywordEnabled ?? true,
+    purchaseTrigger: pixel?.purchaseTrigger ?? 'aprovadas',
+    valueMode: pixel?.valueMode ?? 'total',
+    product: pixel?.product ?? 'Qualquer',
+    ipMode: pixel?.ipMode ?? 'ipv6_ipv4',
+    checkoutDomains: pixel?.checkoutDomains ?? 'pay.wiapy.com'
+  });
   const [accessToken, setAccessToken] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const save = async () => {
+    setBusy(true);
     try {
-      await api.savePixel({
-        id: pixel?.id,
-        platform,
-        name,
-        pixelId,
-        purchaseTrigger,
-        valueMode,
-        checkoutEvent,
-        ...(accessToken ? { accessToken } : {})
-      });
-      onSaved();
+      const r = await api.savePixel({ id: pixel?.id, ...f, ...(accessToken ? { accessToken } : {}) });
+      onSaved(r);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
+  const toggleRow = (label: string, key: 'leadEnabled' | 'addToCartEnabled' | 'initiateCheckoutEnabled' | 'keywordEnabled' | 'tiktokWebEvents') => (
+    <div className="row" style={{ justifyContent: 'space-between', padding: '6px 0' }}>
+      <span>{label}</span>
+      <Toggle checked={!!f[key]} label={label} onChange={(v) => set(key, v)} />
+    </div>
+  );
   return (
-    <Modal title={pixel ? 'Editar pixel' : 'Cadastrar pixel'} onClose={onClose}>
+    <Modal title={pixel ? 'Editar Pixel' : 'Adicionar Pixel'} onClose={onClose}>
       {error && <ErrorBox message={error} />}
       <div className="form-grid">
-        <Field label="Plataforma">
-          <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
+        <Field label="Nome"><input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Meu Produto" /></Field>
+        <Field label="Tipo">
+          <select value={f.platform} onChange={(e) => set('platform', e.target.value)}>
             <option value="meta">Meta</option>
-            <option value="tiktok">TikTok</option>
+            <option value="google">Google</option>
             <option value="kwai">Kwai</option>
+            <option value="tiktok">TikTok</option>
+            <option value="taboola">Taboola</option>
           </select>
         </Field>
-        <Field label="Nome"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pixel Meta — Galinheiro" /></Field>
-        <Field label="ID do pixel"><input value={pixelId} onChange={(e) => setPixelId(e.target.value)} placeholder="Ex.: 1701449081574909" /></Field>
-        <Field label="Enviar Purchase">
-          <select value={purchaseTrigger} onChange={(e) => setPurchaseTrigger(e.target.value)}>
-            <option value="aprovadas">Só em vendas aprovadas</option>
-            <option value="pendentes_aprovadas">Pendentes + aprovadas</option>
+        {f.platform !== 'taboola' && f.platform !== 'google' && (
+          <Field label={f.platform === 'meta' ? 'ID do Pixel (Meta, opcional)' : 'ID do Pixel'} hint="Opcional: sem ele, o tracking nosso funciona igual; com ID + token, os eventos também vão para a plataforma (navegador + servidor).">
+            <input value={f.pixelId} onChange={(e) => set('pixelId', e.target.value)} placeholder="Ex.: 1701449081574909" />
+          </Field>
+        )}
+        {f.platform !== 'taboola' && (
+          <Field label="Apelido"><input value={f.nickname} onChange={(e) => set('nickname', e.target.value)} placeholder="Apelido da credencial" /></Field>
+        )}
+        {(f.platform === 'meta' || f.platform === 'kwai' || f.platform === 'tiktok') && (
+          <Field label="Token (Conversions API)" hint={pixel?.accessTokenSet ? 'Já há um token salvo (oculto). Preencha só para trocar. Nunca vai para a página.' : 'Guardado só no servidor. Nunca vai para a página.'}>
+            <input type="password" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} placeholder="Cole o token aqui (nunca exibido)" />
+          </Field>
+        )}
+        {(f.platform === 'kwai' || f.platform === 'tiktok') && (
+          <Field label="Código de teste"><input value={f.testEventCode} onChange={(e) => set('testEventCode', e.target.value)} /></Field>
+        )}
+        {f.platform === 'google' && (
+          <>
+            <Field label="Conversão InitiateCheckout (Google)"><input value={f.googleIcConversion} onChange={(e) => set('googleIcConversion', e.target.value)} placeholder="AW-.../rótulo" /></Field>
+            <Field label="Conversão Compra (Google)"><input value={f.googlePurchaseConversion} onChange={(e) => set('googlePurchaseConversion', e.target.value)} placeholder="AW-.../rótulo" /></Field>
+          </>
+        )}
+        {f.platform === 'tiktok' && (
+          <Field label="Domínio (TikTok)"><input value={f.tiktokDomain} onChange={(e) => set('tiktokDomain', e.target.value)} placeholder="Ex.: meuproduto.com.br" /></Field>
+        )}
+      </div>
+      <p className="muted">PageView e ViewContent são automáticos ao abrir a página.</p>
+      {(f.platform === 'meta' || f.platform === 'tiktok') && toggleRow('Lead', 'leadEnabled')}
+      {toggleRow('AddToCart', 'addToCartEnabled')}
+      {toggleRow('InitiateCheckout', 'initiateCheckoutEnabled')}
+      {f.initiateCheckoutEnabled && (
+        <div className="form-grid">
+          <Field label="Regra de Detecção">
+            <select value={f.icRuleType} onChange={(e) => set('icRuleType', e.target.value)}>
+              <option value="contem">Contém (link)</option>
+              <option value="contem_texto">Contém texto (botão)</option>
+              <option value="igual">Igual a</option>
+              <option value="regex">Regex</option>
+            </select>
+          </Field>
+          <Field label="Texto da regra" hint="Ex.: pay.wiapy.com/ para clique no checkout da Wiapy.">
+            <input value={f.icRuleText} onChange={(e) => set('icRuleText', e.target.value)} />
+          </Field>
+        </div>
+      )}
+      {toggleRow('Enviar keyword', 'keywordEnabled')}
+      {f.platform === 'tiktok' && toggleRow('Eventos web (TikTok)', 'tiktokWebEvents')}
+      <div className="form-grid">
+        <Field label="Purchase">
+          <select value={f.purchaseTrigger} onChange={(e) => set('purchaseTrigger', e.target.value)}>
+            <option value="aprovadas">Só aprovadas</option>
+            <option value="geradas_aprovadas">Geradas e aprovadas</option>
+            <option value="geradas">Só geradas</option>
           </select>
         </Field>
-        <Field label="Valor do Purchase">
-          <select value={valueMode} onChange={(e) => setValueMode(e.target.value)}>
-            <option value="total">Total da venda</option>
+        <Field label="Valor do Envio">
+          <select value={f.valueMode} onChange={(e) => set('valueMode', e.target.value)}>
+            <option value="total">Valor da venda</option>
             <option value="comissao">Comissão</option>
+            <option value="nao_enviar">Não enviar</option>
           </select>
         </Field>
-        <Field label="InitiateCheckout">
-          <select value={checkoutEvent} onChange={(e) => setCheckoutEvent(e.target.value)}>
-            <option value="botao_pagina">Clique no botão de compra</option>
-            <option value="pagina_checkout">Abertura do checkout</option>
-            <option value="desativado">Desativado</option>
-          </select>
+        <Field label="Produto" hint="Qualquer = todos os produtos.">
+          <input value={f.product} onChange={(e) => set('product', e.target.value)} placeholder="Qualquer" />
+        </Field>
+        {f.platform === 'meta' && (
+          <Field label="Envio de IP">
+            <select value={f.ipMode} onChange={(e) => set('ipMode', e.target.value)}>
+              <option value="ipv6_ipv4">IPv6 → IPv4</option>
+              <option value="ipv4">Só IPv4</option>
+              <option value="ipv6">Só IPv6</option>
+              <option value="nao_enviar">Não enviar</option>
+            </select>
+          </Field>
+        )}
+        <Field label="Domínios de checkout" hint="Separados por vírgula. O script de UTMs repassa as UTMs a esses links.">
+          <input value={f.checkoutDomains} onChange={(e) => set('checkoutDomains', e.target.value)} placeholder="pay.wiapy.com" />
         </Field>
       </div>
-      <Field
-        label="Token da Conversions API (opcional)"
-        hint={pixel?.accessTokenSet ? 'Já há um token salvo (oculto). Preencha só para trocar.' : 'Se vazio, o app usa a variável de ambiente META_CAPI_TOKEN.'}
-      >
-        <input type="password" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} placeholder="Cole o token aqui para salvar (nunca exibido)" />
-      </Field>
       <div className="row-end">
         <Btn variant="ghost" onClick={onClose}>Cancelar</Btn>
-        <Btn variant="primary" onClick={save}>Salvar</Btn>
+        <Btn variant="primary" disabled={busy || !f.name} onClick={save}>{busy ? 'Salvando…' : 'Salvar Dados'}</Btn>
       </div>
+      <p className="muted">Ao salvar, o Código do Pixel e o script de UTMs são gerados para colar na página.</p>
     </Modal>
   );
 }
 
 function UtmGenerator() {
-  const [base, setBase] = useState('https://pay.wiapy.com/myi965Q-LJP');
-  const [utm, setUtm] = useState({ utm_source: 'facebook', utm_medium: 'cpc', utm_campaign: 'galinheiro', utm_content: '', utm_term: '', src: '' });
+  const [templates, setTemplates] = useState<Record<string, { label: string; template: string }>>({});
+  const [utmScript, setUtmScript] = useState('');
+  const [base, setBase] = useState('https://meuproduto.com.br/');
+  const [utm, setUtm] = useState({ utm_source: '', utm_medium: '', utm_campaign: '', utm_content: '', utm_term: '', src: '', sck: '' });
   const [copied, setCopied] = useState('');
-  const [tab, setTab] = useState('anuncios');
-  const [showScript, setShowScript] = useState(false);
+  useEffect(() => {
+    api.utmTemplates().then((r) => { setTemplates(r.templates); setUtmScript(r.utmScript); }).catch(() => {});
+  }, []);
   const url = (() => {
     try {
       return buildUtmUrl(base, utm);
@@ -744,28 +819,37 @@ function UtmGenerator() {
   };
   const set = (k: string, v: string) => setUtm((u) => ({ ...u, [k]: v }));
   return (
-    <Card title="Gerador de UTMs" subtitle="Monte o link do checkout com as UTMs e o script que leva as UTMs da página até o checkout.">
-      <div className="form-grid">
-        <Field label="URL base (checkout)"><input value={base} onChange={(e) => setBase(e.target.value)} /></Field>
-        <Field label="utm_source"><input value={utm.utm_source} onChange={(e) => set('utm_source', e.target.value)} /></Field>
-        <Field label="utm_medium"><input value={utm.utm_medium} onChange={(e) => set('utm_medium', e.target.value)} /></Field>
-        <Field label="utm_campaign"><input value={utm.utm_campaign} onChange={(e) => set('utm_campaign', e.target.value)} /></Field>
-        <Field label="utm_content"><input value={utm.utm_content} onChange={(e) => set('utm_content', e.target.value)} /></Field>
-        <Field label="utm_term"><input value={utm.utm_term} onChange={(e) => set('utm_term', e.target.value)} /></Field>
-      </div>
-      <p className="mono">{url || 'URL inválida'}</p>
-      <div className="row">
-        <Btn onClick={() => copy('Link com UTMs', url)}>Copiar link</Btn>
-        <Btn variant="ghost" onClick={() => setShowScript(!showScript)}>{showScript ? 'Ocultar script' : 'Ver script de passagem de UTMs'}</Btn>
-        {copied && <span className="muted">Copiado: {copied}</span>}
-      </div>
-      {showScript && (
-        <div style={{ marginTop: 12 }}>
-          <pre className="code">{UTM_SCRIPT}</pre>
-          <Btn onClick={() => copy('Script de UTMs', UTM_SCRIPT)}>Copiar script</Btn>
+    <div>
+      <Card title="Parâmetros de UTM para os anúncios" subtitle="Cole no campo de parâmetros de URL do anúncio. Nome|ID é o que atribui a venda à campanha, ao conjunto e ao anúncio certos.">
+        {Object.entries(templates).map(([key, t]) => (
+          <div key={key} style={{ marginBottom: 14 }}>
+            <p><strong>{t.label}</strong></p>
+            <p className="mono">{t.template}</p>
+            <Btn variant="ghost" onClick={() => copy(`Template ${t.label}`, t.template)}>Copiar</Btn>
+          </div>
+        ))}
+        {copied && <p className="muted">Copiado: {copied}</p>}
+      </Card>
+      <Card title="Script de UTMs para a página" subtitle="Cole no <head> da página de vendas. Ele captura utm_*/src/sck/xcod e os click IDs, guarda e repassa aos links de checkout (pay.wiapy.com) — conectando a página à plataforma de venda.">
+        <pre className="code">{utmScript}</pre>
+        <Btn onClick={() => copy('Script de UTMs', utmScript)}>Copiar script de UTMs</Btn>
+      </Card>
+      <Card title="Gerador de UTMs Orgânicas" subtitle="Monte o link da página com as UTMs para postar fora dos anúncios.">
+        <div className="form-grid">
+          <Field label="URL da página"><input value={base} onChange={(e) => setBase(e.target.value)} /></Field>
+          <Field label="utm_source"><input value={utm.utm_source} onChange={(e) => set('utm_source', e.target.value)} placeholder="Ex.: instagram" /></Field>
+          <Field label="utm_medium"><input value={utm.utm_medium} onChange={(e) => set('utm_medium', e.target.value)} placeholder="Ex.: bio" /></Field>
+          <Field label="utm_campaign"><input value={utm.utm_campaign} onChange={(e) => set('utm_campaign', e.target.value)} /></Field>
+          <Field label="utm_content"><input value={utm.utm_content} onChange={(e) => set('utm_content', e.target.value)} /></Field>
+          <Field label="utm_term"><input value={utm.utm_term} onChange={(e) => set('utm_term', e.target.value)} /></Field>
+          <Field label="src"><input value={utm.src} onChange={(e) => set('src', e.target.value)} /></Field>
+          <Field label="sck"><input value={utm.sck} onChange={(e) => set('sck', e.target.value)} /></Field>
         </div>
-      )}
-    </Card>
+        <p className="mono">{url || 'URL inválida'}</p>
+        <Btn onClick={() => copy('Link com UTMs', url)}>Copiar link</Btn>
+        {copied && <span className="muted"> Copiado: {copied}</span>}
+      </Card>
+    </div>
   );
 }
 

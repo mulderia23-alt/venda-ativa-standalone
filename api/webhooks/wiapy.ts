@@ -86,7 +86,8 @@ export default async function handler(req: any, res: any): Promise<void> {
         utmContent: o.utmContent,
         utmTerm: o.utmTerm,
         src: o.src,
-        sck: '',
+        sck: o.sck,
+        xcod: o.xcod,
         fbc: o.fbc,
         fbp: o.fbp,
         ip: o.ip,
@@ -103,13 +104,16 @@ export default async function handler(req: any, res: any): Promise<void> {
           gatewayFeeCents: o.gatewayFeeCents,
           email: o.email,
           customerName: o.customerName,
+          // UTMs do reenvio atualizam a atribuição (campanha/conjunto/anúncio)
+          ...(o.utmCampaign ? { utmSource: o.utmSource, utmMedium: o.utmMedium, utmCampaign: o.utmCampaign, utmContent: o.utmContent, utmTerm: o.utmTerm, src: o.src, sck: o.sck, xcod: o.xcod } : {}),
           updatedAt: new Date()
         }
       })
       .returning();
 
-    // Venda aprovada → Purchase na Meta Conversions API (se houver token)
-    if (row.status === 'aprovada') {
+    // Purchase conforme a configuração do pixel (só aprovadas / geradas e
+    // aprovadas / só geradas) — maybeSendPurchase decide e deduplica.
+    if (row.status === 'aprovada' || row.status === 'pendente') {
       await maybeSendPurchase(db, row);
     }
 

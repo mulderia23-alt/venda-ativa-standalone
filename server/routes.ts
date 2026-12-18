@@ -12,7 +12,11 @@ import {
   sessionCookieHeader,
   clearSessionCookieHeader
 } from './lib/auth.js';
-import { sendPurchaseToMeta, pixelSnippet } from './lib/capi.js';
+import { sendPurchaseToMeta } from './lib/capi.js';
+import {
+  UTM_TEMPLATES, slugify, pixelLoaderSnippet, utmScriptSnippet,
+  pixelRemoteScript, utmRemoteScript
+} from './lib/pixel.js';
 import { sendJson, sendError, sendRedirect, apiPath, queryParams, type ReqLike, type ResLike } from './lib/http.js';
 import {
   MetaApiError,
@@ -37,7 +41,7 @@ import {
 
 type Handler = (db: DB, req: ReqLike, res: ResLike, params: Record<string, string>) => Promise<void>;
 
-const PUBLIC_PATHS = new Set(['/auth/login', '/auth/logout', '/health', '/meta/oauth/callback', '/meta/cron-sync']);
+const PUBLIC_PATHS = new Set(['/auth/login', '/auth/logout', '/health', '/meta/oauth/callback', '/meta/cron-sync', '/pixel/config', '/pixel/script.js', '/pixel/utms.js']);
 
 function parseDate(s: string | null, fallback: Date): Date {
   if (!s) return fallback;
@@ -258,7 +262,7 @@ route('POST', '/auth/change-password', async (db, req, res) => {
 });
 
 route('GET', '/health', async (_db, _req, res) => {
-  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'utmify-layout-v2-conta-funil', time: new Date().toISOString() });
+  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'pixel-utms-v1', time: new Date().toISOString() });
 });
 
 // ------------------------------------------------------------------ resumo
@@ -629,7 +633,9 @@ async function recordPurchase(
   db: DB,
   externalId: string,
   status: 'ok' | 'erro',
-  detail: string
+  detail: string,
+  pixelRefId?: number,
+  order?: typeof schema.orders.$inferSelect
 ): Promise<void> {
   await db
     .insert(schema.pixelEvents)
@@ -638,7 +644,20 @@ async function recordPurchase(
       externalId,
       occurredAt: new Date(),
       status,
-      detail
+      detail,
+      pixelRefId: pixelRefId ?? null,
+      eventId: externalId,
+      utmSource: order?.utmSource ?? '',
+      utmMedium: order?.utmMedium ?? '',
+      utmCampaign: order?.utmCampaign ?? '',
+      utmContent: order?.utmContent ?? '',
+      utmTerm: order?.utmTerm ?? '',
+      src: order?.src ?? '',
+      sck: order?.sck ?? '',
+      fbc: order?.fbc ?? '',
+      fbp: order?.fbp ?? '',
+      ip: order?.ip ?? '',
+      userAgent: order?.userAgent ?? ''
     })
     .onConflictDoNothing();
 }
@@ -646,40 +665,64 @@ async function recordPurchase(
 export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inferSelect): Promise<void> {
   const externalId = order.externalId || `order-${order.id}`;
   try {
-    const pixels = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
-    const pixel = pixels[0];
-    if (!pixel) {
-      await recordPurchase(db, externalId, 'erro', 'sem pixel configurado');
-      return;
-    }
-    if (pixel.purchaseTrigger === 'aprovadas' && order.status !== 'aprovada') return;
-    const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
-    if (!token) {
-      await recordPurchase(db, externalId, 'erro', 'sem token da Conversions API');
-      return;
-    }
-    const result = await sendPurchaseToMeta({
-      pixelId: pixel.pixelId,
-      accessToken: token,
-      eventId: externalId,
-      valueBrl: order.amountCents / 100,
-      email: order.email || undefined,
-      phone: order.customerPhone || undefined,
-      fbc: order.fbc || undefined,
-      fbp: order.fbp || undefined,
-      ip: order.ip || undefined,
-      userAgent: order.userAgent || undefined
-    });
-    await recordPurchase(
-      db,
-      externalId,
-      result.sent ? 'ok' : 'erro',
-      result.sent ? 'Conversions API' : result.reason
+    const all = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
+    const pixels = all.filter(
+      (px) =>
+        px.enabled &&
+        (!px.product || px.product === 'Qualquer' || order.product.toLowerCase().includes(px.product.toLowerCase()))
     );
+    if (pixels.length === 0) {
+      if (order.status === 'aprovada') await recordPurchase(db, externalId, 'erro', 'sem pixel configurado');
+      return;
+    }
+    for (const pixel of pixels) {
+      const mode = pixel.purchaseTrigger || 'aprovadas';
+      const qualifies =
+        mode === 'geradas'
+          ? order.status === 'pendente'
+          : mode === 'geradas_aprovadas'
+            ? order.status === 'pendente' || order.status === 'aprovada'
+            : order.status === 'aprovada';
+      if (!qualifies) continue;
+      const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+      if (!pixel.pixelId || !token) {
+        // Pixel nosso de tracking sem ID/token da Meta: a venda fica
+        // registrada no funil/Pedidos; o envio à Meta aguarda o Marcos
+        // colar ID + token no painel (declarado, nunca inventado).
+        await recordPurchase(
+          db, externalId, 'erro',
+          !pixel.pixelId ? 'pixel sem ID da Meta (tracking nosso ativo)' : 'sem token da Conversions API',
+          pixel.id, order
+        );
+        continue;
+      }
+      const valueBrl =
+        pixel.valueMode === 'nao_enviar'
+          ? undefined
+          : pixel.valueMode === 'comissao'
+            ? Math.max(order.amountCents - order.gatewayFeeCents - order.partnerFeeCents, 0) / 100
+            : order.amountCents / 100;
+      const result = await sendPurchaseToMeta({
+        eventName: 'Purchase',
+        pixelId: pixel.pixelId,
+        accessToken: token,
+        eventId: externalId,
+        valueBrl,
+        testEventCode: pixel.testEventCode || undefined,
+        email: order.email || undefined,
+        phone: order.customerPhone || undefined,
+        fbc: order.fbc || undefined,
+        fbp: order.fbp || undefined,
+        ip: pixel.ipMode === 'nao_enviar' ? undefined : order.ip || undefined,
+        userAgent: order.userAgent || undefined
+      });
+      await recordPurchase(
+        db, externalId, result.sent ? 'ok' : 'erro',
+        result.sent ? 'Conversions API' : result.reason, pixel.id, order
+      );
+    }
   } catch (e) {
     console.error('[venda-ativa] CAPI falhou:', (e as Error).message);
-    // Mesmo em erro inesperado, o funil não pode ficar zerado: registra o
-    // Purchase como erro (a dedução por external_id evita duplicar).
     try {
       await recordPurchase(db, externalId, 'erro', `erro interno: ${(e as Error).message}`);
     } catch {
@@ -1277,6 +1320,40 @@ route('POST', '/webhooks/:id/test', async (db, _req, res, params) => {
 });
 
 // ------------------------------------------------------------------- pixels
+// Modelo UTMify (mapeado 17/12): lista nome/tipo/produto/status, formulário
+// completo, Salvar gera o Código do Pixel (loader curto + script remoto
+// nosso versionado). Token só no servidor, nunca na página nem na API.
+function pixelValues(b: Record<string, unknown>) {
+  const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+  return {
+    platform: String(b.platform ?? 'meta'),
+    name: String(b.name ?? ''),
+    enabled: bool(b.enabled, true),
+    pixelId: String(b.pixelId ?? ''),
+    nickname: String(b.nickname ?? ''),
+    testEventCode: String(b.testEventCode ?? ''),
+    googleIcConversion: String(b.googleIcConversion ?? ''),
+    googlePurchaseConversion: String(b.googlePurchaseConversion ?? ''),
+    tiktokDomain: String(b.tiktokDomain ?? ''),
+    tiktokWebEvents: bool(b.tiktokWebEvents, false),
+    leadEnabled: bool(b.leadEnabled, false),
+    addToCartEnabled: bool(b.addToCartEnabled, false),
+    initiateCheckoutEnabled: bool(b.initiateCheckoutEnabled, true),
+    icRuleType: String(b.icRuleType ?? 'contem_texto'),
+    icRuleText: String(b.icRuleText ?? 'COMPRAR AGORA'),
+    keywordEnabled: bool(b.keywordEnabled, true),
+    purchaseTrigger: String(b.purchaseTrigger ?? 'aprovadas'),
+    valueMode: String(b.valueMode ?? 'total'),
+    checkoutEvent: String(b.checkoutEvent ?? 'botao_pagina'),
+    product: String(b.product ?? 'Qualquer') || 'Qualquer',
+    ipMode: String(b.ipMode ?? 'ipv6_ipv4'),
+    checkoutDomains: String(b.checkoutDomains ?? 'pay.wiapy.com') || 'pay.wiapy.com',
+    ...(typeof b.accessToken === 'string' && b.accessToken.length > 0
+      ? { accessToken: b.accessToken }
+      : {})
+  };
+}
+
 route('GET', '/pixels', async (db, _req, res) => {
   const rows = await db.select().from(schema.pixels).orderBy(asc(schema.pixels.id));
   return sendJson(res, 200, { ok: true, pixels: rows.map(publicPixel) });
@@ -1284,25 +1361,46 @@ route('GET', '/pixels', async (db, _req, res) => {
 
 route('POST', '/pixels', async (db, req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
-  if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
-  const values = {
-    platform: String(b.platform),
-    name: String(b.name),
-    pixelId: String(b.pixelId ?? ''),
-    purchaseTrigger: String(b.purchaseTrigger ?? 'aprovadas'),
-    valueMode: String(b.valueMode ?? 'total'),
-    checkoutEvent: String(b.checkoutEvent ?? 'botao_pagina'),
-    // Token novo só sobrescreve quando informado (campo mascarado na UI).
-    ...(typeof b.accessToken === 'string' && b.accessToken.length > 0
-      ? { accessToken: b.accessToken }
-      : {})
-  };
+  if (!b.name || !b.platform) return sendError(res, 400, 'Informe tipo e nome do pixel.');
+  const values = pixelValues(b);
   let row;
   if (b.id) {
     [row] = await db.update(schema.pixels).set(values).where(eq(schema.pixels.id, Number(b.id))).returning();
+    if (row && !row.publicId) {
+      [row] = await db
+        .update(schema.pixels)
+        .set({ publicId: `${slugify(row.name)}-${row.id}` })
+        .where(eq(schema.pixels.id, row.id))
+        .returning();
+    }
   } else {
-    [row] = await db.insert(schema.pixels).values({ ...values, accessToken: values.accessToken ?? '' }).returning();
+    [row] = await db
+      .insert(schema.pixels)
+      .values({ ...values, accessToken: values.accessToken ?? '', publicId: '' })
+      .returning();
+    [row] = await db
+      .update(schema.pixels)
+      .set({ publicId: `${slugify(row.name)}-${row.id}` })
+      .where(eq(schema.pixels.id, row.id))
+      .returning();
   }
+  const origin = getOrigin(req) || 'https://venda-ativa-standalone.vercel.app';
+  return sendJson(res, 200, {
+    ok: true,
+    pixel: publicPixel(row),
+    snippet: pixelLoaderSnippet(origin, row.publicId),
+    utmScript: utmScriptSnippet(origin, row.checkoutDomains)
+  });
+});
+
+route('POST', '/pixels/:id/toggle', async (db, req, res, params) => {
+  const b = (req.body ?? {}) as { enabled?: boolean };
+  const [row] = await db
+    .update(schema.pixels)
+    .set({ enabled: b.enabled !== false })
+    .where(eq(schema.pixels.id, Number(params.id)))
+    .returning();
+  if (!row) return sendError(res, 404, 'Pixel não encontrado.');
   return sendJson(res, 200, { ok: true, pixel: publicPixel(row) });
 });
 
@@ -1311,10 +1409,68 @@ route('DELETE', '/pixels/:id', async (db, _req, res, params) => {
   return sendJson(res, 200, { ok: true });
 });
 
-route('GET', '/pixels/:id/snippet', async (db, _req, res, params) => {
+route('GET', '/pixels/:id/snippet', async (db, req, res, params) => {
   const [row] = await db.select().from(schema.pixels).where(eq(schema.pixels.id, Number(params.id))).limit(1);
   if (!row) return sendError(res, 404, 'Pixel não encontrado.');
-  return sendJson(res, 200, { ok: true, snippet: pixelSnippet(row.pixelId, row.checkoutEvent) });
+  const origin = getOrigin(req) || 'https://venda-ativa-standalone.vercel.app';
+  return sendJson(res, 200, {
+    ok: true,
+    snippet: pixelLoaderSnippet(origin, row.publicId || String(row.id)),
+    utmScript: utmScriptSnippet(origin, row.checkoutDomains)
+  });
+});
+
+// Templates de UTM por plataforma + script de UTMs (Integrações > UTMs).
+route('GET', '/utm-templates', async (_db, req, res) => {
+  const origin = getOrigin(req) || 'https://venda-ativa-standalone.vercel.app';
+  return sendJson(res, 200, {
+    ok: true,
+    templates: UTM_TEMPLATES,
+    utmScript: utmScriptSnippet(origin)
+  });
+});
+
+// --- público: config/script do pixel e script de UTMs (página de vendas)
+function sendJs(res: ResLike, code: string) {
+  res.status(200);
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.end(code);
+}
+
+route('GET', '/pixel/config', async (db, req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const publicId = queryParams(req.url).get('pixelId') || '';
+  const rows = await db.select().from(schema.pixels);
+  const row = rows.find((r) => r.publicId === publicId || String(r.id) === publicId);
+  if (!row) return sendError(res, 404, 'Pixel não encontrado.');
+  // Só config pública: NUNCA token.
+  return sendJson(res, 200, {
+    ok: true,
+    config: {
+      publicId: row.publicId,
+      platform: row.platform,
+      enabled: row.enabled,
+      metaPixelId: row.platform === 'meta' ? row.pixelId : '',
+      leadEnabled: row.leadEnabled,
+      addToCartEnabled: row.addToCartEnabled,
+      initiateCheckoutEnabled: row.initiateCheckoutEnabled,
+      icRuleType: row.icRuleType,
+      icRuleText: row.icRuleText,
+      keywordEnabled: row.keywordEnabled,
+      checkoutDomains: row.checkoutDomains
+    }
+  });
+});
+
+route('GET', '/pixel/script.js', async (_db, req, res) => {
+  const origin = getOrigin(req) || 'https://venda-ativa-standalone.vercel.app';
+  return sendJs(res, pixelRemoteScript(origin));
+});
+
+route('GET', '/pixel/utms.js', async (_db, _req, res) => {
+  return sendJs(res, utmRemoteScript());
 });
 
 // ------------------------------------------------- Meta Ads (Gerenciador)

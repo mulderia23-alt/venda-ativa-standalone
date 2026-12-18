@@ -39,6 +39,7 @@ export const orders = pgTable(
     utmTerm: text('utm_term').notNull().default(''),
     src: text('src').notNull().default(''),
     sck: text('sck').notNull().default(''),
+    xcod: text('xcod').notNull().default(''),
     fbc: text('fbc').notNull().default(''),
     fbp: text('fbp').notNull().default(''),
     ip: text('ip').notNull().default(''),
@@ -181,15 +182,35 @@ export const adAccounts = pgTable('ad_accounts', {
 // ------------------------------------------------------------------- pixels
 export const pixels = pgTable('pixels', {
   id: serial('id').primaryKey(),
-  platform: text('platform').notNull(), // meta | tiktok | kwai
+  platform: text('platform').notNull(), // meta | google | kwai | tiktok | taboola
   name: text('name').notNull(),
-  pixelId: text('pixel_id').notNull().default(''),
-  purchaseTrigger: text('purchase_trigger').notNull().default('aprovadas'), // aprovadas | pendentes_aprovadas
-  valueMode: text('value_mode').notNull().default('total'), // total | comissao
-  checkoutEvent: text('checkout_event').notNull().default('botao_pagina'), // botao_pagina | pagina_checkout | desativado
+  // Identificador público do NOSSO pixel (vai no loader da página, ex.:
+  // "meu-produto-3"). Não é segredo; o token fica só no servidor.
+  publicId: text('public_id').notNull().default(''),
+  enabled: boolean('enabled').notNull().default(true),
+  pixelId: text('pixel_id').notNull().default(''), // ID do pixel da plataforma (Meta etc.), opcional
+  nickname: text('nickname').notNull().default(''), // apelido da credencial
+  testEventCode: text('test_event_code').notNull().default(''),
+  googleIcConversion: text('google_ic_conversion').notNull().default(''),
+  googlePurchaseConversion: text('google_purchase_conversion').notNull().default(''),
+  tiktokDomain: text('tiktok_domain').notNull().default(''),
+  tiktokWebEvents: boolean('tiktok_web_events').notNull().default(false),
+  leadEnabled: boolean('lead_enabled').notNull().default(false),
+  addToCartEnabled: boolean('add_to_cart_enabled').notNull().default(false),
+  initiateCheckoutEnabled: boolean('initiate_checkout_enabled').notNull().default(true),
+  icRuleType: text('ic_rule_type').notNull().default('contem_texto'), // contem | contem_texto | igual | regex
+  icRuleText: text('ic_rule_text').notNull().default('COMPRAR AGORA'),
+  keywordEnabled: boolean('keyword_enabled').notNull().default(true),
+  purchaseTrigger: text('purchase_trigger').notNull().default('aprovadas'), // aprovadas | geradas_aprovadas | geradas
+  valueMode: text('value_mode').notNull().default('total'), // total | comissao | nao_enviar
+  checkoutEvent: text('checkout_event').notNull().default('botao_pagina'), // legado
+  product: text('product').notNull().default('Qualquer'),
+  ipMode: text('ip_mode').notNull().default('ipv6_ipv4'), // ipv6_ipv4 | ipv4 | ipv6 | nao_enviar
+  checkoutDomains: text('checkout_domains').notNull().default('pay.wiapy.com'),
   // Token da Conversions API (opcional, por pixel). Guardado só no banco do usuário.
   // Nunca é devolvido pela API — só um flag "configurado". Prefira META_CAPI_TOKEN (env).
-  accessToken: text('access_token').notNull().default('')
+  accessToken: text('access_token').notNull().default(''),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
 
 // ----------------------------------------------------------------- webhooks
@@ -345,10 +366,27 @@ export const pixelEvents = pgTable(
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
     status: text('status').notNull().default('ok'), // ok | erro
     detail: text('detail').notNull().default(''),
+    pixelRefId: integer('pixel_ref_id'),
+    visitorId: text('visitor_id').notNull().default(''),
+    eventId: text('event_id').notNull().default(''),
+    url: text('url').notNull().default(''),
+    utmSource: text('utm_source').notNull().default(''),
+    utmMedium: text('utm_medium').notNull().default(''),
+    utmCampaign: text('utm_campaign').notNull().default(''),
+    utmContent: text('utm_content').notNull().default(''),
+    utmTerm: text('utm_term').notNull().default(''),
+    src: text('src').notNull().default(''),
+    sck: text('sck').notNull().default(''),
+    clickIds: jsonb('click_ids'),
+    fbc: text('fbc').notNull().default(''),
+    fbp: text('fbp').notNull().default(''),
+    ip: text('ip').notNull().default(''),
+    userAgent: text('user_agent').notNull().default(''),
     isDemo: boolean('is_demo').notNull().default(false)
   },
   (t) => [
     index('pixel_events_occurred_idx').on(t.occurredAt),
+    index('pixel_events_dedup_idx').on(t.visitorId, t.eventName, t.occurredAt),
     uniqueIndex('pixel_events_name_external_unique').on(t.eventName, t.externalId)
   ]
 );
