@@ -150,7 +150,8 @@ async function metaAccountScope(db: DB) {
     enabledNames: enabled.map((a) => a.name).filter(Boolean),
     hasEnabled: enabled.length > 0,
     belongs,
-    orderInScope
+    orderInScope,
+    campaignKeys
   };
 }
 
@@ -733,6 +734,16 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
     }
   }
 }
+
+// UTM no padrão UTMify vem "nome|id" (utm_campaign={{campaign.name}}|{{campaign.id}},
+// utm_content={{ad.name}}|{{ad.id}}, utm_medium={{adset.name}}). Casa por ID
+// (parte após |) OU nome exato — venda da Wiapy marca no criativo na hora,
+// sem esperar sync da Meta.
+export function utmMatches(value: string, name: string, metaId = ''): boolean {
+  if (!value) return false;
+  const parts = value.split('|').map((p) => p.trim()).filter(Boolean);
+  return parts.some((p) => (name && p === name) || (metaId && p === metaId));
+}
 // ------------------------------------------------------------- plataformas
 route('GET', '/platform', async (db, req, res) => {
   const q = queryParams(req.url);
@@ -786,9 +797,45 @@ route('GET', '/platform', async (db, req, res) => {
     g.initiateCheckout += r.initiateCheckout;
     groups.set(k, g);
   }
+  // Mapa anúncio -> conjunto (para atribuir ao conjunto quando utm_medium
+  // não casa mas utm_content identifica o criativo daquele conjunto).
+  const adRowsForMap = level === 'adset'
+    ? await db.select().from(schema.campaignMetrics).where(and(
+        eq(schema.campaignMetrics.platform, platform),
+        eq(schema.campaignMetrics.level, 'ad'),
+        gte(schema.campaignMetrics.date, from),
+        lte(schema.campaignMetrics.date, to)
+      ))
+    : [];
+  const orderMatchesRow = (o: (typeof orders)[number], row: (typeof rows)[number]): boolean => {
+    const campaignOk = !o.utmCampaign || utmMatches(o.utmCampaign, row.campaignName, level === 'campaign' ? row.metaId : '');
+    if (level === 'account') {
+      if (!o.utmCampaign) return true;
+      if (!scope) return true;
+      const keys = scope.campaignKeys(row.accountName);
+      return o.utmCampaign.split('|').some((p) => keys.has(p.trim()));
+    }
+    if (level === 'campaign') return utmMatches(o.utmCampaign, row.campaignName, row.metaId);
+    if (level === 'adset') {
+      // ID do conjunto ou do criativo é único: casa mesmo se o nome da
+      // campanha no UTM divergir do nome sincronizado.
+      if (row.metaId && o.utmMedium.split('|').some((p) => p.trim() === row.metaId)) return true;
+      if (adRowsForMap.some((a) => a.adsetName === row.adsetName && a.metaId &&
+          o.utmContent.split('|').some((p) => p.trim() === a.metaId))) return true;
+      if (utmMatches(o.utmMedium, row.adsetName, row.metaId) && campaignOk) return true;
+      // Criativo pelo nome: só atribui ao conjunto se esse nome de anúncio
+      // existir em um único conjunto (sem inventar atribuição ambígua).
+      const adMatches = adRowsForMap.filter((a) => utmMatches(o.utmContent, a.adName, a.metaId));
+      const adsetsOfAd = new Set(adMatches.map((a) => a.adsetName));
+      return adsetsOfAd.size === 1 && adsetsOfAd.has(row.adsetName);
+    }
+    // anúncio/criativo: utm_content = nome|id do criativo (ex.: IMG2)
+    if (row.metaId && o.utmContent.split('|').some((p) => p.trim() === row.metaId)) return true;
+    return campaignOk && utmMatches(o.utmContent, row.adName, row.metaId);
+  };
   const out = [...groups.values()].map((g) => {
     const approved = orders.filter(
-      (o) => o.status === 'aprovada' && (level === 'account' || o.utmCampaign === g.row.campaignName)
+      (o) => o.status === 'aprovada' && orderMatchesRow(o, g.row)
     );
     const enriched = approved.map((o) =>
       enrichOrder(
@@ -865,8 +912,9 @@ route('GET', '/platform', async (db, req, res) => {
   // para o filtro de Produto da tela Meta.
   const campaignProducts: Record<string, string> = {};
   for (const o of orders) {
-    if (o.status === 'aprovada' && o.utmCampaign && !campaignProducts[o.utmCampaign]) {
-      campaignProducts[o.utmCampaign] = o.product;
+    const campaignNamePart = o.utmCampaign.split('|')[0].trim();
+    if (o.status === 'aprovada' && campaignNamePart && !campaignProducts[campaignNamePart]) {
+      campaignProducts[campaignNamePart] = o.product;
     }
   }
 

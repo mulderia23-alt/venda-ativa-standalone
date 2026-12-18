@@ -185,5 +185,34 @@ const platCap = await callApi('GET', '/api/platform?platform=meta&level=adset', 
 const prow = (platCap.json?.rows ?? []).find((r: any) => r.metaId === '9001');
 check('/platform devolve metaId + budgetCents + effectiveStatus', !!prow && prow.budgetCents === 6000 && prow.effectiveStatus === 'PAUSED', JSON.stringify(prow));
 
+// ------------------------------------------- venda marca no criativo (UTM nome|id)
+// Caso real 18/12: venda Wiapy utm_campaign="CBO [1-1-5] / [Airbn] [TST]|1202"
+// utm_medium="Conjunto 1" utm_content="IMG2|999" tem que marcar campanha,
+// conjunto E criativo IMG2 — antes só casava nome exato da campanha e zerava.
+await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'ad', accountName: 'AD4', campaignName: 'campanha-cbo',
+  adsetName: 'conjunto-trauma', adName: 'IMG2', date: today, status: 'ativo',
+  metaId: '999', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 1257, budgetCents: 0, impressions: 579, clicks: 10
+});
+await db.insert(schema.orders).values({
+  externalId: 'wiapy-real-1', status: 'aprovada', product: 'Kit do Anfitrião 5 Estrelas',
+  paymentType: 'pix', amountCents: 2500, gatewayFeeCents: 187, date: today,
+  utmSource: 'FB', utmMedium: 'conjunto-trauma', utmCampaign: 'campanha-cbo|9002', utmContent: 'IMG2|999'
+});
+await db.insert(schema.orders).values({
+  externalId: 'wiapy-real-2', status: 'aprovada', product: 'Kit do Anfitrião 5 Estrelas',
+  paymentType: 'pix', amountCents: 2500, gatewayFeeCents: 187, date: today,
+  utmSource: 'FB', utmMedium: '', utmCampaign: 'campanha-cbo', utmContent: 'IMG2'
+});
+for (const [level, name] of [['campaign', 'campanha-cbo'], ['adset', 'conjunto-trauma'], ['ad', 'IMG2']] as const) {
+  const cap = await callApi('GET', `/api/platform?platform=meta&level=${level}`, undefined, session);
+  const row = (cap.json?.rows ?? []).find((r: any) => r.campaignName === name || r.adsetName === name || r.adName === name);
+  check(`venda marca no nível ${level} (${name}): 2 vendas`, !!row && row.salesApproved === 2, JSON.stringify(row));
+  if (level === 'ad') {
+    check('criativo IMG2: CPA = gasto/2 e lucro com gasto convertido', !!row && row.cpaCents === Math.round(1257 / 2) && row.profitCents === row.netCents - 1257, JSON.stringify(row));
+  }
+}
+
 console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} TESTE(S) FALHARAM`);
 process.exit(failures === 0 ? 0 : 1);
