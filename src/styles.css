@@ -299,8 +299,16 @@ pre.code { background: #141a2e; border: 1px solid var(--border); border-radius: 
 .acc-head{width:100%;display:flex;justify-content:space-between;background:transparent;border:0;color:var(--text);padding:10px 4px;font-weight:700}
 .metric-item{display:flex;gap:8px;align-items:center;padding:8px 10px;margin:4px 0;background:var(--surface);border:1px solid var(--border);border-radius:8px;cursor:grab;font-size:13px}
 .metric-item.used{opacity:.45}
-.funnel-grad{background:linear-gradient(120deg,#1d4ed8,#7c3aed 55%,#db2777);border:0}
-.funnel-grad .muted,.funnel-grad .meta-funnel-note{color:#e0e7ff}
+.funnel-card{background:var(--surface)}
+.funnel-body{padding:6px 16px 10px}
+.funnel-svg{width:100%;height:auto;display:block}
+.funnel-divider{stroke:rgba(148,163,184,.35);stroke-width:1}
+.funnel-stage-label{fill:var(--text);font-size:14px;font-weight:600}
+.funnel-pct{fill:#fff;font-size:16px;font-weight:700}
+.funnel-count{fill:var(--text);font-size:14px;font-weight:600}
+.hide-values .funnel-pct,.hide-values .funnel-count{filter:blur(5px)}
+.empty-account-box{background:var(--surface);border:1px dashed var(--border);border-radius:8px;padding:18px 20px;margin:0 0 16px;color:var(--muted);font-size:14px;line-height:1.55}
+.empty-account-box strong{color:var(--text)}
 .hide-values .stat-value,.hide-values td.num,.hide-values .funnel-num{filter:blur(7px)}
 .toast{position:fixed;right:20px;bottom:20px;z-index:80;background:#7f1d1d;border:1px solid var(--bad);color:#fecaca;padding:12px 16px;border-radius:8px;max-width:380px}
 th{height:48px;font-size:11px} td{height:52px}

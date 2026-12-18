@@ -110,6 +110,10 @@ await db.insert(schema.metaConnections).values({
   lastSyncAt: new Date()
 });
 const today = new Date();
+// Chavinha ligada na AD4 (sem conta ligada, nada aparece — regra 17/12).
+await db.insert(schema.adAccounts).values([
+  { platform: 'meta', name: 'AD4', accountId: 'act_555', status: 'conectada', source: 'meta', enabled: true, metaStatus: 'Ativa' }
+] as any);
 const [adsetRow] = await db.insert(schema.campaignMetrics).values({
   platform: 'meta', level: 'adset', accountName: 'AD4', campaignName: 'trauma',
   adsetName: 'conjunto-trauma', date: today, status: 'ativo',

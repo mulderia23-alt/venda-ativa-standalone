@@ -16,7 +16,8 @@
     "test:oauth": "tsx tests/test-meta-oauth.ts",
     "test:phase2": "tsx tests/test-meta-phase2.ts",
     "test:control": "tsx tests/test-meta-control.ts",
-    "test:layout": "tsx tests/test-layout.ts"
+    "test:layout": "tsx tests/test-layout.ts",
+    "test:conta": "tsx tests/test-conta.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",

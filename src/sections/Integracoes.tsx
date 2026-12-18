@@ -509,7 +509,11 @@ function MetaAdsCard() {
           )}
 
           <h4 style={{ margin: '16px 0 4px' }}>Contas de Anúncio (Meta)</h4>
-          <p className="muted">Escolha suas contas de anúncio: só as ligadas entram na sincronização.</p>
+          <p className="muted">
+            Ligue a chavinha só da conta que você quer trabalhar: só ela sincroniza e só os dados
+            dela aparecem no dashboard (Resumo e Meta). Conta desligada não aparece em lugar
+            nenhum — por padrão, nenhuma ligada = dashboard vazio, como na UTMify.
+          </p>
           <div className="row" style={{ marginBottom: 8 }}>
             <span className="muted">Ativar todas:</span>
             <Toggle checked={allEnabled} onChange={toggleAll} disabled={busy || accounts.length === 0} label="Ativar todas as contas" />
@@ -541,8 +545,9 @@ function MetaAdsCard() {
             </div>
           )}
           <p className="muted" style={{ marginTop: 8 }}>
-            O status (Ativa/Desabilitada) vem da Meta. Contas desligadas não sincronizam — e o
-            gasto da Meta vem somente do sync automático, nunca de lançamento manual.
+            O status (Ativa/Desabilitada) vem da Meta. Conta desligada não sincroniza e some do
+            Resumo, da tela Meta e dos filtros; campanha pausada dentro da conta ligada continua
+            aparecendo. O gasto da Meta vem somente do sync automático, nunca de lançamento manual.
           </p>
 
           <div className="row">

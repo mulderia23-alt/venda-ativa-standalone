@@ -68,15 +68,83 @@ async function taxMaps(db: DB) {
 
 // Gasto do período: soma as linhas de nível "campaign"; se não houver nenhuma,
 // usa o nível "account" (evita dupla contagem).
-async function periodSpend(db: DB, from: Date, to: Date, account = '', platform = ''): Promise<number> {
+async function periodSpend(
+  db: DB,
+  from: Date,
+  to: Date,
+  account = '',
+  platform = '',
+  rowFilter?: (r: typeof schema.campaignMetrics.$inferSelect) => boolean
+): Promise<number> {
   const all = await db
     .select()
     .from(schema.campaignMetrics)
     .where(and(gte(schema.campaignMetrics.date, from), lte(schema.campaignMetrics.date, to)));
-  const rows = all.filter((r) => (!account || r.accountName === account) && (!platform || r.platform === platform));
+  const rows = all.filter(
+    (r) =>
+      (!account || r.accountName === account) &&
+      (!platform || r.platform === platform) &&
+      (!rowFilter || rowFilter(r))
+  );
   const campaignRows = rows.filter((r) => r.level === 'campaign');
   const use = campaignRows.length > 0 ? campaignRows : rows.filter((r) => r.level === 'account');
   return use.reduce((s, r) => s + r.spendCents, 0);
+}
+
+// ------------------------------------------------- chavinha por conta (UTMify)
+// Regra do Marcos (17/12 20:56): conta de anúncio desligada some de tudo —
+// Resumo, Meta e filtros. Por padrão nenhuma ligada = dashboard vazio; só a
+// conta com a chavinha ligada mostra dados/métricas. Campanha pausada DENTRO
+// da conta ligada continua aparecendo (com toggle), como na UTMify.
+const normActId = (id: string) => String(id || '').replace(/^act_/i, '');
+type MetricRow = typeof schema.campaignMetrics.$inferSelect;
+async function metaAccountScope(db: DB) {
+  const all = await db
+    .select()
+    .from(schema.adAccounts)
+    .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.source, 'meta')))
+    .orderBy(asc(schema.adAccounts.id));
+  const enabled = all.filter((a) => a.enabled);
+  const belongs = (r: MetricRow, onlyAccountName = '') =>
+    enabled.some(
+      (a) =>
+        (!onlyAccountName || a.name === onlyAccountName) &&
+        ((r.metaAccountId && normActId(r.metaAccountId) === normActId(a.accountId)) ||
+          (!r.metaAccountId && !!r.accountName && r.accountName === a.name))
+    );
+  // Campanhas (nome e ID) das contas ligadas, em qualquer data: é por elas
+  // que o pedido (utm_campaign) entra no escopo da conta ligada.
+  const metricRows = await db
+    .select()
+    .from(schema.campaignMetrics)
+    .where(eq(schema.campaignMetrics.platform, 'meta'));
+  const campaignKeys = (onlyAccountName = '') => {
+    const keys = new Set<string>();
+    for (const r of metricRows) {
+      if (!belongs(r, onlyAccountName)) continue;
+      if (r.campaignName) keys.add(r.campaignName);
+      if (r.level === 'campaign' && r.metaId) keys.add(r.metaId);
+    }
+    return keys;
+  };
+  const orderInScope = (utmCampaign: string, onlyAccountName = '') => {
+    // Venda sem UTM não dá para atribuir a conta nenhuma: com alguma conta
+    // ligada e sem filtro de conta, ela continua no Resumo (avisada como
+    // "sem UTM", nunca escondida); puxando uma conta no filtro, sai.
+    // Venda atribuída a conta desligada nunca aparece.
+    if (!utmCampaign) return !onlyAccountName;
+    const keys = campaignKeys(onlyAccountName);
+    // utm_campaign pode vir "nome|id" (padrão UTMify) — casa qualquer parte.
+    return utmCampaign.split('|').some((p) => keys.has(p.trim()));
+  };
+  return {
+    all,
+    enabled,
+    enabledNames: enabled.map((a) => a.name).filter(Boolean),
+    hasEnabled: enabled.length > 0,
+    belongs,
+    orderInScope
+  };
 }
 
 function publicOrder(o: typeof schema.orders.$inferSelect) {
@@ -190,7 +258,7 @@ route('POST', '/auth/change-password', async (db, req, res) => {
 });
 
 route('GET', '/health', async (_db, _req, res) => {
-  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'utmify-layout-v1', time: new Date().toISOString() });
+  return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'utmify-layout-v2-conta-funil', time: new Date().toISOString() });
 });
 
 // ------------------------------------------------------------------ resumo
@@ -206,10 +274,21 @@ route('GET', '/summary', async (db, req, res) => {
   const fAccount = q.get('account') || '';
   const fType = q.get('type') || ''; // status ou forma de pagamento
   const platformAliases: Record<string, string[]> = { meta: ['fb','facebook','meta','instagram','ig'], google: ['google','gads'], tiktok: ['tiktok','tt'], kwai: ['kwai'], taboola: ['taboola'] };
-  const allOrderRows = await db
+  // Chavinha por conta: no escopo Meta (padrão), só entra dado de conta
+  // ligada. Nenhuma ligada = dashboard vazio honesto. Filtro de conta só
+  // enxerga conta ligada (conta desligada no filtro = nada).
+  const scope = await metaAccountScope(db);
+  const metaScope = !fPlatform || fPlatform === 'meta';
+  const accountInScope = !fAccount || scope.enabledNames.includes(fAccount);
+  const rawOrderRows = await db
     .select()
     .from(schema.orders)
     .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const allOrderRows = !metaScope
+    ? rawOrderRows
+    : !accountInScope || !scope.hasEnabled
+      ? []
+      : rawOrderRows.filter((o) => scope.orderInScope(o.utmCampaign, fAccount));
   const orderRows = allOrderRows.filter((o) => {
     if (fProduct && o.product !== fProduct) return false;
     if (fSource && (o.utmSource || o.src) !== fSource) return false;
@@ -232,12 +311,26 @@ route('GET', '/summary', async (db, req, res) => {
       tax
     )
   );
-  const spendCents = await periodSpend(db, from, to, fAccount, fPlatform);
+  const spendCents = await periodSpend(
+    db,
+    from,
+    to,
+    fAccount,
+    fPlatform,
+    metaScope
+      ? (r) =>
+          scope.hasEnabled &&
+          accountInScope &&
+          (fAccount ? r.platform === 'meta' && scope.belongs(r, fAccount) : r.platform !== 'meta' || scope.belongs(r))
+      : undefined
+  );
   const expenseRows = await db
     .select()
     .from(schema.expenses)
     .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)));
-  const expensesCents = expenseRows.reduce((s, e) => s + e.amountCents, 0);
+  // Sem conta ligada, por padrão nada aparece — nem despesa adicional.
+  const expensesCents =
+    metaScope && !scope.hasEnabled ? 0 : expenseRows.reduce((s, e) => s + e.amountCents, 0);
   const summary = summarize({ orders: enriched, spendCents, expensesCents });
 
   // Funil (contagem de eventos no período, valores brutos, sem forçar
@@ -249,7 +342,10 @@ route('GET', '/summary', async (db, req, res) => {
     .from(schema.pixelEvents)
     .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
     .groupBy(schema.pixelEvents.eventName);
-  const count = (n: string) => Number(eventRows.find((r) => r.name === n)?.n ?? 0);
+  const count = (n: string) =>
+    metaScope && !scope.hasEnabled
+      ? 0
+      : Number(eventRows.find((r) => r.name === n)?.n ?? 0);
   const funnel = {
     pageView: count('PageView'),
     viewContent: count('ViewContent'),
@@ -312,8 +408,9 @@ route('GET', '/summary', async (db, req, res) => {
         lte(schema.campaignMetrics.date, to)
       )
     );
-  const campaignLevel = metricRows.filter((r) => r.level === 'campaign');
-  const clickRows = campaignLevel.length > 0 ? campaignLevel : metricRows.filter((r) => r.level === 'account');
+  const scopedMetricRows = metricRows.filter((r) => scope.belongs(r, fAccount));
+  const campaignLevel = scopedMetricRows.filter((r) => r.level === 'campaign');
+  const clickRows = campaignLevel.length > 0 ? campaignLevel : scopedMetricRows.filter((r) => r.level === 'account');
   const metaClicks = clickRows.reduce((s, r) => s + r.clicks, 0);
   const metaAdsFunnel = metaFunnel({
     clicks: metaClicks,
@@ -335,10 +432,13 @@ route('GET', '/summary', async (db, req, res) => {
     products:[...new Set(allOrderRows.map(o=>o.product).filter(Boolean))].sort(),
     sources:[...new Set(allOrderRows.map(o=>o.utmSource||o.src).filter(Boolean))].sort(),
   };
-  const accountRows = await db.select({name:schema.campaignMetrics.accountName}).from(schema.campaignMetrics).where(and(gte(schema.campaignMetrics.date,from),lte(schema.campaignMetrics.date,to)));
-  (filterOptions as Record<string,unknown>).accounts=[...new Set(accountRows.map(r=>r.name).filter(Boolean))].sort();
+  // Filtro de Conta de Anúncio lista SÓ contas ligadas (chavinha).
+  (filterOptions as Record<string,unknown>).accounts=[...scope.enabledNames].sort();
   return sendJson(res, 200, {
     ok: true,
+    hasEnabledAccount: scope.hasEnabled,
+    connectedAccounts: scope.all.length,
+    enabledAccounts: scope.enabled.map((a) => ({ name: a.name, accountId: a.accountId })),
     summary,
     productCostsCents, refundedCents, chargebackCents, approvalByPayment, filterOptions,
     funnel,
@@ -596,7 +696,11 @@ route('GET', '/platform', async (db, req, res) => {
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
   const { feeMap, costMap, tax } = await taxMaps(db);
-  const rows = await db
+  // Chavinha por conta: na Meta, conta desligada não aparece em nenhum nível
+  // (Contas/Campanhas/Conjuntos/Anúncios). Campanha pausada da conta ligada
+  // continua na tabela, com toggle.
+  const scope = platform === 'meta' ? await metaAccountScope(db) : null;
+  const rawRows = await db
     .select()
     .from(schema.campaignMetrics)
     .where(
@@ -608,10 +712,16 @@ route('GET', '/platform', async (db, req, res) => {
       )
     )
     .orderBy(desc(schema.campaignMetrics.date));
-  const orders = await db
+  const rows = scope ? rawRows.filter((r) => scope.belongs(r)) : rawRows;
+  const rawOrders = await db
     .select()
     .from(schema.orders)
     .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const orders = scope
+    ? scope.hasEnabled
+      ? rawOrders.filter((o) => scope.orderInScope(o.utmCampaign))
+      : []
+    : rawOrders;
   const keyOf = (r: (typeof rows)[number]) =>
     [r.accountName, r.campaignName, r.adsetName, r.adName].filter(Boolean).join(' / ');
   const groups = new Map<string, { row: (typeof rows)[number]; spendCents: number; impressions: number; clicks: number; initiateCheckout: number }>();
@@ -686,7 +796,11 @@ route('GET', '/platform', async (db, req, res) => {
   out.sort((a, b) => b.profitCents - a.profitCents);
 
   // Vendas aprovadas sem utm_campaign: não dá para saber de qual anúncio vieram.
-  const untrackedSales = orders.filter((o) => o.status === 'aprovada' && !o.utmCampaign).length;
+  // Sem conta ligada, nada aparece — nem o aviso.
+  const untrackedSales =
+    scope && !scope.hasEnabled
+      ? 0
+      : rawOrders.filter((o) => o.status === 'aprovada' && !o.utmCampaign).length;
 
   // PageViews do período (para o CPV = gasto / PageView da tela Meta).
   const [pv] = await db
@@ -699,7 +813,7 @@ route('GET', '/platform', async (db, req, res) => {
         lte(schema.pixelEvents.occurredAt, to)
       )
     );
-  const pageViews = Number(pv?.n ?? 0);
+  const pageViews = scope && !scope.hasEnabled ? 0 : Number(pv?.n ?? 0);
 
   // Produto de cada campanha (primeiro pedido aprovado com aquela utm_campaign),
   // para o filtro de Produto da tela Meta.
@@ -710,7 +824,18 @@ route('GET', '/platform', async (db, req, res) => {
     }
   }
 
-  return sendJson(res, 200, { ok: true, rows: out, untrackedSales, pageViews, campaignProducts });
+  return sendJson(res, 200, {
+    ok: true,
+    rows: out,
+    untrackedSales,
+    pageViews,
+    campaignProducts,
+    hasEnabledAccount: scope ? scope.hasEnabled : true,
+    connectedAccounts: scope ? scope.all.length : 0,
+    enabledAccounts: scope
+      ? scope.enabled.map((a) => ({ name: a.name, accountId: a.accountId }))
+      : []
+  });
 });
 
 route('POST', '/platform/spend', async (db, req, res) => {
@@ -2094,6 +2219,17 @@ route('POST', '/seed-demo', async (db, _req, res) => {
     date: day(1),
     isDemo: true
   });
+  // Conta demo já ligada na chavinha, para a demonstração aparecer no
+  // dashboard (regra: sem conta ligada, nada aparece). Apagada no clear-demo.
+  await db.insert(schema.adAccounts).values({
+    platform: 'meta',
+    name: 'Conta Demo',
+    accountId: 'act_demo',
+    status: 'conectada',
+    source: 'meta',
+    enabled: true,
+    metaStatus: 'Ativa'
+  });
   return sendJson(res, 200, { ok: true, seeded: true });
 });
 
@@ -2102,6 +2238,9 @@ route('POST', '/clear-demo', async (db, _req, res) => {
   await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.isDemo, true));
   await db.delete(schema.pixelEvents).where(eq(schema.pixelEvents.isDemo, true));
   await db.delete(schema.expenses).where(eq(schema.expenses.isDemo, true));
+  await db
+    .delete(schema.adAccounts)
+    .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, 'act_demo')));
   return sendJson(res, 200, { ok: true });
 });
 

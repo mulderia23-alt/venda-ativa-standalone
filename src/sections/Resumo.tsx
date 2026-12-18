@@ -26,6 +26,74 @@ const loadLayout = (): LayoutItem[] => {
   return DEFAULT_LAYOUT;
 };
 
+// Funil de Conversão no estilo UTMify (PDF do Resumo): cartão escuro largo,
+// área suave em degradê azul→roxo→rosa estreitando por etapa, rótulo em cima,
+// percentual dentro da área e contagem embaixo, divisórias verticais.
+function FunnelCard({ stages }: { stages: Array<[string, number, number | null]>; max?: number }) {
+  const W = 640, H = 300, top = 46, bottom = 252, mid = (top + bottom) / 2;
+  const colW = W / stages.length;
+  // Escala pela maior etapa (cliques normalmente): nunca estoura o cartão
+  // quando cliques=0 e há venda sem clique trackeado.
+  const max = Math.max(...stages.map(([, n]) => n), 1);
+  const half = stages.map(([, n]) =>
+    n > 0 ? Math.min(Math.max((n / max) * ((bottom - top) / 2), 15), (bottom - top) / 2) : 0
+  );
+  // Pontos da borda superior/inferior nos centros das colunas (+ bordas).
+  const xs = [0, ...stages.map((_, i) => colW * i + colW / 2), W];
+  const hs = [half[0], ...half, half[half.length - 1]];
+  const smooth = (pts: Array<[number, number]>) => {
+    let d = `M ${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0]} ${p2[1].toFixed(1)}`;
+    }
+    return d;
+  };
+  const topPts = xs.map((x, i) => [x, mid - hs[i]] as [number, number]);
+  const botPts = xs.map((x, i) => [x, mid + hs[i]] as [number, number]).reverse();
+  const area = `${smooth(topPts)} L ${W} ${botPts[0][1].toFixed(1)} ${smooth(botPts).slice(smooth(botPts).indexOf('C') - 0)} Z`;
+  const hasData = stages.some(([, n]) => n > 0);
+  return (
+    <section className="card funnel-card">
+      <div className="card-head">
+        <h3>Funil de Conversão (Meta Ads)</h3>
+        <span className="info-tip" title="Percentuais sobre os Cliques reais da Meta, da conta ligada.">ⓘ</span>
+      </div>
+      <div className="card-body funnel-body">
+        <svg viewBox={`0 0 ${W} ${H}`} className="funnel-svg" role="img"
+          aria-label={stages.map(([l, n, p]) => `${l}: ${n} (${p == null ? '—' : fmtPct(p)})`).join(', ')}>
+          <defs>
+            <linearGradient id="va-funnel-grad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#2563eb" />
+              <stop offset="45%" stopColor="#4f46e5" />
+              <stop offset="75%" stopColor="#9333ea" />
+              <stop offset="100%" stopColor="#c026d3" />
+            </linearGradient>
+          </defs>
+          {hasData && <path d={area} fill="url(#va-funnel-grad)" />}
+          {stages.map(([label, n, p], i) => {
+            const x = colW * i;
+            return (
+              <g key={label}>
+                {i > 0 && <line x1={x} y1={top - 14} x2={x} y2={bottom + 8} className="funnel-divider" />}
+                <text x={x + 10} y={top - 22} className="funnel-stage-label">{label}</text>
+                <text x={x + colW / 2} y={mid + 5} textAnchor="middle" className="funnel-pct">
+                  {p == null ? '—' : fmtPct(p)}
+                </text>
+                <text x={x + colW / 2} y={bottom + 30} textAnchor="middle" className="funnel-count">
+                  {fmtInt(n)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </section>
+  );
+}
+
 export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onRefresh }:
   { from: string; to: string; refreshKey: number; editSignal?: number; onPeriod?: (f:string,t:string)=>void; onRefresh?: () => void }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.summary>> | null>(null);
@@ -43,6 +111,10 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
   const dragId = useRef<string>('');
 
   useEffect(() => { if (editSignal) { setDraft(layout); setEditing(true); } }, [editSignal]); // eslint-disable-line
+  // Conta desligada sai do filtro: se a selecionada foi desligada, volta a Qualquer.
+  useEffect(() => {
+    if (account && data && !data.filterOptions.accounts.includes(account)) setAccount('');
+  }, [data, account]);
   useEffect(() => {
     setLoading(true);
     Promise.all([api.summary(from, to, { account, source, platform, product, type }), api.report(from, to)])
@@ -77,10 +149,13 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       imposto: <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00, nunca inventado." />,
       vendas: <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total`} />,
       cpa: <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="CPA = Gastos / Vendas aprovadas." />,
-      funil: <section className="card funnel-grad"><div className="card-head"><h3>Funil de Conversão (Meta Ads)</h3></div><div className="card-body"><div className="funnel">
-        {([['Cliques',mf.clicks,100],['Vis. Página',mf.pageView,mf.pctPageView],['ICs',mf.initiateCheckout,mf.pctInitiateCheckout],['Vendas Inic.',mf.ordersCreated,mf.pctOrdersCreated],['Vendas Apr.',mf.ordersApproved,mf.pctOrdersApproved]] as Array<[string,number,number|null]>).map(([l,n,p])=>(
-          <div className="funnel-row" key={l}><span className="funnel-label">{l}</span><div className="funnel-bar"><div className="funnel-fill" style={{width:`${Math.max((n/maxF)*100,n>0?2:0)}%`}}/></div><span className="funnel-num">{fmtInt(n)} · {fmtPct(p)}</span></div>))}
-        </div><p className="meta-funnel-note">Percentuais sobre os Cliques reais da Meta.</p></div></section>,
+      funil: <FunnelCard stages={[
+        ['Cliques', mf.clicks, mf.clicks > 0 ? 100 : null],
+        ['Vis. Página', mf.pageView, mf.pctPageView],
+        ['ICs', mf.initiateCheckout, mf.pctInitiateCheckout],
+        ['Vendas Inic.', mf.ordersCreated, mf.pctOrdersCreated],
+        ['Vendas Apr.', mf.ordersApproved, mf.pctOrdersApproved]
+      ]} max={maxF} />,
       aprovacao: <Card title="Taxa de Aprovação"><div>{data.approvalByPayment.map(r=>(
         <span className="ring" key={r.name}><b>{r.pct==null?'—':fmtPct(r.pct)}</b><small>{({cartao:'Cartão',pix:'Pix',boleto:'Boleto',outros:'Outros'} as Record<string,string>)[r.name]} ({r.approved}/{r.total})</small></span>))}</div></Card>,
       horario: <Card title="Vendas por Horário">{totalHour===0?<Empty>Nenhuma venda aprovada no período/filtros.</Empty>:
@@ -156,6 +231,14 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
               <option value="reembolsada">Reembolsada</option><option value="chargeback">Chargeback</option>
               <option value="pix">Pix</option><option value="cartao">Cartão</option><option value="boleto">Boleto</option></select></label>}
         </div>
+        {data && !data.hasEnabledAccount && (!platform || platform === 'meta') && (
+          <div className="empty-account-box">
+            <strong>Nenhuma conta de anúncio ligada.</strong> Por padrão, nada aparece aqui —
+            ligue a chavinha da conta que você quer trabalhar em{' '}
+            <strong>Integrações → Anúncios</strong> e só os dados dela vão aparecer neste
+            dashboard, como na UTMify.
+          </div>
+        )}
         {editing && (
           <div className="edit-bar">
             <Btn variant="ghost" onClick={() => setEditing(false)}>Cancelar</Btn>

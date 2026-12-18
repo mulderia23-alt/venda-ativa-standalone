@@ -60,6 +60,10 @@ check('login local OK', loginCap.status === 200 && !!session.startsWith('va_sess
 // Campanhas: galinheiro (gasto 17000, 8500 impr, 170 cliques, 17 ICs) e
 // salmos (gasto 5000, 2500 impr, 50 cliques, 5 ICs), 2 dias, nível campanha.
 const day = (d: string) => new Date(`${d}T00:00:00-03:00`);
+// Chavinha ligada na Conta A (sem conta ligada, nada aparece — regra 17/12).
+await db.insert(schema.adAccounts).values([
+  { platform: 'meta', name: 'Conta A', accountId: 'act_111', status: 'conectada', source: 'meta', enabled: true, metaStatus: 'Ativa' }
+] as any);
 await db.insert(schema.campaignMetrics).values([
   { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-07'), status: 'ativo', spendCents: 8000, budgetCents: 5000, impressions: 4000, clicks: 80, initiateCheckout: 8 },
   { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-08'), status: 'ativo', spendCents: 9000, budgetCents: 5000, impressions: 4500, clicks: 90, initiateCheckout: 9 },

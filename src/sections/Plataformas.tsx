@@ -36,6 +36,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const [untracked, setUntracked] = useState(0);
   const [pageViews, setPageViews] = useState(0);
   const [campaignProducts, setCampaignProducts] = useState<Record<string, string>>({});
+  const [apiEnabled, setApiEnabled] = useState<Array<{ name: string; accountId: string }>>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -70,6 +71,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         setUntracked(r.untrackedSales);
         setPageViews(r.pageViews);
         setCampaignProducts(r.campaignProducts);
+        setApiEnabled(r.enabledAccounts ?? []);
         setSelected(new Set());
         setError('');
       })
@@ -121,6 +123,14 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   useEffect(() => {
     setPage(0);
   }, [nameFilter, statusFilter, accountFilter, productFilter, level, platform, from, to]);
+
+  // Conta desligada sai do filtro: seleção antiga volta para Todas (ligadas).
+  useEffect(() => {
+    if (platform === 'meta' && accountFilter && connLoaded && !accountOptions.includes(accountFilter)) {
+      setAccountFilter('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn, connLoaded, accountFilter, platform]);
 
   const levelName = (r: PlatformRow) =>
     level === 'account' ? r.accountName : level === 'campaign' ? r.campaignName : level === 'adset' ? r.adsetName : r.adName;
@@ -190,9 +200,16 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
     };
   }, [filtered, pageViews]);
 
-  const accountOptions = [...new Set(rows.map((r) => r.accountName).filter(Boolean))];
+  // Filtro de Conta lista SÓ contas ligadas na chavinha (regra UTMify).
+  const accountOptions =
+    platform === 'meta'
+      ? [...new Set([
+          ...(conn?.accounts.filter((a) => a.enabled).map((a) => a.name) ?? []),
+          ...apiEnabled.map((a) => a.name)
+        ].filter(Boolean))]
+      : [...new Set(rows.map((r) => r.accountName).filter(Boolean))];
   const productOptions = [...new Set(Object.values(campaignProducts).filter(Boolean))];
-  const enabledAccounts = conn?.accounts.filter((a) => a.enabled).length ?? 0;
+  const enabledAccounts = accountOptions.length;
 
   const toggle = (id: number) => {
     const next = new Set(selected);
@@ -360,10 +377,12 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                 <span className="muted">Conecte seu perfil para trazer as campanhas do gerenciador.</span>
               </div>
             )}
-            {conn && conn.accounts.length > 0 && enabledAccounts === 0 && (
-              <div className="warn-box">
-                Nenhuma conta de anúncio ligada — ligue ao menos uma em Integrações → Meta Ads →
-                Contas de Anúncio.
+            {conn && enabledAccounts === 0 && (
+              <div className="empty-account-box">
+                <strong>Nenhuma conta de anúncio ligada.</strong> Por padrão, nada aparece aqui —
+                ligue a chavinha da conta que você quer trabalhar em{' '}
+                <strong>Integrações → Anúncios</strong> e só campanhas, conjuntos e anúncios dela
+                vão aparecer, ativados ou pausados, como na UTMify.
               </div>
             )}
             {untracked > 0 && (
@@ -431,7 +450,9 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         ) : rows.length === 0 ? (
           <Empty>
             {platform === 'meta'
-              ? 'Nenhuma linha neste nível/período. Conecte o Meta Ads em Integrações para trazer as campanhas do gerenciador.'
+              ? enabledAccounts === 0
+                ? 'Nenhuma conta ligada — tabela vazia, Totais zerados. Ligue a chavinha da conta em Integrações → Anúncios.'
+                : 'Nenhuma linha neste nível/período para a(s) conta(s) ligada(s).'
               : `${PLATFORM_LABEL[platform] ?? platform} não conectado — tabela vazia, Totais zerados. Cadastre um gasto manual ou importe vendas com UTMs.`}
           </Empty>
         ) : platform === 'meta' ? (
