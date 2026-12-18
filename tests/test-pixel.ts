@@ -225,5 +225,35 @@ const kitPurchases3 = (await db.select().from(schema.pixelEvents)).filter((r: an
 check('reenvio do teste não duplica pedido nem Purchase',
   wt3.json.ok === true && kitOrders3.length === 1 && kitPurchases3.length === 1);
 
+// Regressão 2026-12-17 21:33: venda aprovada às 21:34 de Brasília (= 00:34
+// UTC do dia seguinte) sumia de Pedidos "Hoje"/"Todo o período" e do funil
+// Purchase porque endOfDay cortava às 23:59 UTC (20:59 BRT). O evento bruto
+// do webhook aparecia porque não tem filtro de data.
+{
+  const todayBrt = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const late = wiapyTestPayload('paid') as any;
+  late.payment.id = 'pag-kit-2134';
+  late.payment.dt_create = `${todayBrt}T21:34:00-03:00`;
+  const wl = await webhookCall(late);
+  check('webhook venda 21:34 BRT aceito', wl.status === 200 && wl.json.ok === true, JSON.stringify(wl.json));
+  const pedidosHoje = await call('GET', `/api/orders?from=${todayBrt}&to=${todayBrt}`, undefined, cookie);
+  check('venda 21:34 BRT aparece em Pedidos Hoje',
+    pedidosHoje.json.orders.some((o: any) => o.externalId === 'pag-kit-2134' && o.status === 'aprovada'),
+    JSON.stringify(pedidosHoje.json.orders.map((o: any) => o.externalId)));
+  const pedidosTudo = await call('GET', `/api/orders?from=2020-01-01&to=${todayBrt}`, undefined, cookie);
+  check('venda 21:34 BRT aparece em Todo o período',
+    pedidosTudo.json.orders.some((o: any) => o.externalId === 'pag-kit-2134'));
+  const eventosHoje = await call('GET', `/api/events?from=${todayBrt}&to=${todayBrt}`, undefined, cookie);
+  check('Purchase da venda 21:34 BRT entra no funil de Eventos',
+    eventosHoje.json.funnel.purchase >= 1 &&
+    eventosHoje.json.events.some((e: any) => e.eventName === 'Purchase' && e.externalId === 'pag-kit-2134'),
+    JSON.stringify(eventosHoje.json.funnel));
+  const wl2 = await webhookCall(late);
+  const pedidosDepois = await call('GET', `/api/orders?from=${todayBrt}&to=${todayBrt}`, undefined, cookie);
+  check('reenvio venda 21:34 não duplica em Pedidos',
+    wl2.json.ok === true &&
+    pedidosDepois.json.orders.filter((o: any) => o.externalId === 'pag-kit-2134').length === 1);
+}
+
 console.log(failures ? `\n${failures} FALHA(S)` : '\nTODOS OS TESTES PASSARAM');
 process.exit(failures ? 1 : 0);

@@ -50,9 +50,11 @@ function parseDate(s: string | null, fallback: Date): Date {
 }
 
 function endOfDay(d: Date): Date {
-  const x = new Date(d);
-  x.setHours(23, 59, 59, 999);
-  return x;
+  // Fim do dia em America/Sao_Paulo, nunca no fuso do servidor: na Vercel
+  // (UTC), setHours(23:59) cortava "Hoje" às 20:59 de Brasília e venda das
+  // 21:34 sumia de Pedidos/funil (bug 2026-12-17, webhook do Kit).
+  const ymd = d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+  return new Date(new Date(`${ymd}T00:00:00-03:00`).getTime() + 86400000 - 1);
 }
 
 async function taxMaps(db: DB) {
