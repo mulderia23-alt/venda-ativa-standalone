@@ -24,11 +24,35 @@ const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
 // ------------------------------------------------------------------ erros
 export class MetaApiError extends Error {
   code: number | null;
-  constructor(message: string, code: number | null = null) {
+  subcode: number | null;
+  fbtraceId: string | null;
+  constructor(
+    message: string,
+    code: number | null = null,
+    subcode: number | null = null,
+    fbtraceId: string | null = null
+  ) {
     super(message);
     this.name = 'MetaApiError';
     this.code = code;
+    this.subcode = subcode;
+    this.fbtraceId = fbtraceId;
   }
+}
+
+// Detalhe do erro Graph para diagnóstico (nunca inclui token): o subcódigo
+// distingue, p.ex., "API access blocked" (200/5258xxx = app restrito pela
+// Meta) de falta de permissão comum.
+export function graphErrorSuffix(err: {
+  code?: number;
+  error_subcode?: number;
+  fbtrace_id?: string;
+} | null | undefined): string {
+  const parts: string[] = [];
+  if (err?.code != null) parts.push(`code=${err.code}`);
+  if (err?.error_subcode != null) parts.push(`error_subcode=${err.error_subcode}`);
+  if (err?.fbtrace_id) parts.push(`fbtrace_id=${err.fbtrace_id}`);
+  return parts.length ? ` [${parts.join(' ')}]` : '';
 }
 
 // ------------------------------------------------------------------ tipos
@@ -196,7 +220,7 @@ async function graphGet(
     throw new MetaApiError(`Não foi possível falar com a Meta: ${(e as Error).message}`);
   }
   const json = (await res.json().catch(() => null)) as {
-    error?: { code?: number; message?: string; error_subcode?: number };
+    error?: { code?: number; message?: string; error_subcode?: number; fbtrace_id?: string };
   } | null;
   if (!res.ok || json?.error) {
     const code = json?.error?.code ?? null;
@@ -207,7 +231,12 @@ async function graphGet(
         190
       );
     }
-    throw new MetaApiError(`Meta respondeu: ${message}`, code);
+    throw new MetaApiError(
+      `Meta respondeu: ${message}${graphErrorSuffix(json?.error)}`,
+      code,
+      json?.error?.error_subcode ?? null,
+      json?.error?.fbtrace_id ?? null
+    );
   }
   return json;
 }
@@ -234,14 +263,14 @@ async function graphList<T>(
       const res = await fetchImpl(url as string, { signal: AbortSignal.timeout(30000) });
       page = (await res.json().catch(() => null)) as typeof page;
       if (!res.ok) {
-        const err = (page as { error?: { code?: number; message?: string } } | null)?.error;
+        const err = (page as { error?: { code?: number; message?: string; error_subcode?: number; fbtrace_id?: string } } | null)?.error;
         if (err?.code === 190) {
           throw new MetaApiError(
             'Token inválido ou expirado (erro 190 da Meta). Gere um novo token e conecte novamente.',
             190
           );
         }
-        throw new MetaApiError(`Meta respondeu: ${err?.message ?? `HTTP ${res.status}`}`, err?.code ?? null);
+        throw new MetaApiError(`Meta respondeu: ${err?.message ?? `HTTP ${res.status}`}${graphErrorSuffix(err)}`, err?.code ?? null, err?.error_subcode ?? null, err?.fbtrace_id ?? null);
       }
     }
     if (Array.isArray(page?.data)) out.push(...page.data);
@@ -274,7 +303,7 @@ async function graphPost(
     throw new MetaApiError(`Não foi possível falar com a Meta: ${(e as Error).message}`);
   }
   const json = (await res.json().catch(() => null)) as {
-    error?: { code?: number; message?: string; error_subcode?: number };
+    error?: { code?: number; message?: string; error_subcode?: number; fbtrace_id?: string };
   } | null;
   if (!res.ok || json?.error) {
     const code = json?.error?.code ?? null;
@@ -291,7 +320,12 @@ async function graphPost(
         code
       );
     }
-    throw new MetaApiError(`Meta respondeu: ${message}`, code);
+    throw new MetaApiError(
+      `Meta respondeu: ${message}${graphErrorSuffix(json?.error)}`,
+      code,
+      json?.error?.error_subcode ?? null,
+      json?.error?.fbtrace_id ?? null
+    );
   }
   return json;
 }
@@ -875,7 +909,7 @@ export async function syncMetaAds(
 
   if (total.accounts === 0) {
     throw new Error(
-      total.errors[0] ?? 'Nenhuma conta pôde ser sincronizada. Confira a conexão em Integrações → Meta Ads.'
+      total.errors.length ? total.errors.join(' | ') : 'Nenhuma conta pôde ser sincronizada. Confira a conexão em Integrações → Meta Ads.'
     );
   }
 
