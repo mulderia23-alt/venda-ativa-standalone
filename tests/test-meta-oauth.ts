@@ -340,7 +340,8 @@ const mockClient: metaAds.MetaClient = {
   },
   getObjectState: async (_token, metaId) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 1000, lifetimeBudgetCents: 0 }),
   updateStatus: async (_token, metaId, status) => ({ id: metaId, name: 'obj', status, effectiveStatus: status, dailyBudgetCents: 1000, lifetimeBudgetCents: 0 }),
-  updateDailyBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: cents, lifetimeBudgetCents: 0 })
+  updateDailyBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: cents, lifetimeBudgetCents: 0 }),
+  updateLifetimeBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 0, lifetimeBudgetCents: cents })
 };
 
 // Estado do sync: conexão OAuth + 2 contas ligadas + 1 desligada + manual.

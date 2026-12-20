@@ -1158,8 +1158,8 @@ route('POST', '/platform/bulk', async (db, req, res) => {
   if (!ACTIONS.includes(action)) return sendError(res, 400, 'Ação inválida.');
   const value = Math.round(Number(b.valueCents ?? 0));
   const isBudget = action.includes('orcamento');
-  if (isBudget && action !== 'definir_orcamento' && value <= 0) {
-    return sendError(res, 400, 'Informe o valor do orçamento (maior que zero).');
+  if (isBudget && value <= 0) {
+    return sendError(res, 400, 'Informe o valor do orçamento (maior que zero). Nada foi alterado.');
   }
 
   const rows: Array<typeof schema.campaignMetrics.$inferSelect> = [];
@@ -1184,7 +1184,13 @@ route('POST', '/platform/bulk', async (db, req, res) => {
   }
   const results: BulkResult[] = [];
   const nameOf = (r: (typeof rows)[number]) =>
-    r.level === 'campaign' ? r.campaignName : r.level === 'adset' ? r.adsetName : r.adName;
+    r.level === 'account' ? r.accountName : r.level === 'campaign' ? r.campaignName : r.level === 'adset' ? r.adsetName : r.adName;
+  // ID selecionado que não existe mais: falha por item, nunca some calado.
+  for (const id of ids) {
+    if (!rows.some((r) => r.id === id)) {
+      results.push({ id, metaId: '', name: `linha ${id}`, ok: false, error: 'Linha não encontrada. Atualize a tela. Nada foi alterado nela.' });
+    }
+  }
 
   if (metaRows.length > 0) {
     const conn = await loadMetaConnection(db);
@@ -1212,17 +1218,35 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           ? await realMetaClient.testConnection(conn.accessToken, row.metaAccountId)
           : { currency: 'BRL' };
         const fx = await getFxRateToBrl(acct.currency);
+        const level = row.level === 'ad' || row.level === 'adset' || row.level === 'campaign' ? row.level : undefined;
         if (action === 'ativar' || action === 'pausar') {
-          before = row.effectiveStatus || row.status;
+          const wanted = action === 'ativar' ? 'ACTIVE' : 'PAUSED';
+          const current = await realMetaClient.getObjectState(conn.accessToken, metaId, level);
+          before = current.status || row.status;
           state = await realMetaClient.updateStatus(
             conn.accessToken,
             metaId,
-            action === 'ativar' ? 'ACTIVE' : 'PAUSED',
+            wanted,
             // Nível certo na releitura: anúncio não tem daily_budget
             // (pedir esse campo num Ad = erro #100, bug 20/12 IMG2).
-            row.level === 'ad' || row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
+            level
           );
-          after = state.effectiveStatus || state.status;
+          after = state.status;
+          // Obedecer sempre: só é sucesso se a releitura confirmar o status
+          // CONFIGURADO pedido. Se a Meta devolver outro, atualiza o local
+          // para o estado real e reporta erro claro (nunca "confirmado").
+          if (state.status.toUpperCase() !== wanted) {
+            await db
+              .update(schema.campaignMetrics)
+              .set({
+                status: state.status.toUpperCase() === 'ACTIVE' ? 'ativo' : 'pausado',
+                effectiveStatus: state.effectiveStatus
+              })
+              .where(eq(schema.campaignMetrics.metaId, metaId));
+            throw new Error(
+              `A Meta não confirmou ${action === 'ativar' ? 'a ativação' : 'a pausa'} de "${name}": status relido ficou ${state.status || '(vazio)'} (effective_status ${state.effectiveStatus || '-'}). Confira no Gerenciador de Anúncios.`
+            );
+          }
         } else {
           if (row.level === 'ad') {
             // Anúncio não tem orçamento próprio na Meta (fica na campanha/
@@ -1236,7 +1260,17 @@ route('POST', '/platform/bulk', async (db, req, res) => {
             metaId,
             row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
           );
-          const currentBudget = current.dailyBudgetCents; // centavos na moeda da conta
+          // Orçamento mora num nível só: CBO na campanha, ABO no conjunto.
+          // Sem orçamento neste nível, recusar claro em vez de criar um
+          // orçamento novo no nível errado. Vitalício edita lifetime_budget,
+          // nunca daily_budget (senão muda o tipo do orçamento).
+          const budgetField = current.dailyBudgetCents > 0 ? 'daily' : current.lifetimeBudgetCents > 0 ? 'lifetime' : null;
+          if (!budgetField) {
+            throw new Error(
+              `"${name}" não tem orçamento neste nível na Meta (CBO fica na campanha, ABO fica no conjunto). Edite no nível que tem o orçamento. Nada foi alterado.`
+            );
+          }
+          const currentBudget = budgetField === 'daily' ? current.dailyBudgetCents : current.lifetimeBudgetCents; // centavos na moeda da conta
           const valueInCurrency = convertBrlCentsToCurrency(value, fx.rate);
           const next =
             action === 'definir_orcamento'
@@ -1250,8 +1284,22 @@ route('POST', '/platform/bulk', async (db, req, res) => {
             );
           }
           before = String(convertCentsToBrl(currentBudget, fx.rate));
-          state = await realMetaClient.updateDailyBudget(conn.accessToken, metaId, next);
-          after = String(convertCentsToBrl(state.dailyBudgetCents, fx.rate));
+          const budgetLevel = row.level === 'adset' || row.level === 'campaign' ? row.level : undefined;
+          state =
+            budgetField === 'daily'
+              ? await realMetaClient.updateDailyBudget(conn.accessToken, metaId, next, budgetLevel)
+              : await realMetaClient.updateLifetimeBudget(conn.accessToken, metaId, next, budgetLevel);
+          const confirmedBudget = budgetField === 'daily' ? state.dailyBudgetCents : state.lifetimeBudgetCents;
+          after = String(convertCentsToBrl(confirmedBudget, fx.rate));
+          if (confirmedBudget !== next) {
+            await db
+              .update(schema.campaignMetrics)
+              .set({ budgetCents: convertCentsToBrl(confirmedBudget, fx.rate) || row.budgetCents })
+              .where(eq(schema.campaignMetrics.metaId, metaId));
+            throw new Error(
+              `A Meta não confirmou o orçamento de "${name}": relido ${confirmedBudget} centavos na moeda da conta, pedido ${next}. Confira no Gerenciador de Anúncios.`
+            );
+          }
           // Editar orçamento NUNCA muda o status (bug 20/12: aumentar/baixar
           // orçamento desativava a campanha). O POST leva só daily_budget;
           // se mesmo assim a Meta devolver status diferente do anterior,
@@ -1264,6 +1312,11 @@ route('POST', '/platform/bulk', async (db, req, res) => {
               prevStatus,
               row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
             );
+            if (state.status.toUpperCase() !== prevStatus) {
+              throw new Error(
+                `Orçamento de "${name}" foi atualizado, mas a Meta não confirmou restaurar o status ${prevStatus} (relido ${state.status || '(vazio)'}). Confira no Gerenciador de Anúncios.`
+              );
+            }
             statusRestored = true;
           }
         }
@@ -1309,7 +1362,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           ok: true,
           status: panelStatus,
           effectiveStatus: state.effectiveStatus,
-          budgetCents: convertCentsToBrl(state.dailyBudgetCents, fx.rate)
+          budgetCents: convertCentsToBrl(state.dailyBudgetCents || state.lifetimeBudgetCents, fx.rate)
         });
       } catch (e) {
         const message = (e as Error).message;
@@ -1336,6 +1389,22 @@ route('POST', '/platform/bulk', async (db, req, res) => {
 
   // Linhas locais (manual/demo/TikTok/Kwai): comportamento antigo, só painel.
   for (const row of localRows) {
+    if (row.platform === 'meta' && row.level === 'account') {
+      // Conta de anúncio não liga/desliga na Meta por aqui: a chavinha da
+      // conta fica em Integrações. Nunca fingir que pausou a conta.
+      results.push({
+        id: row.id, metaId: row.metaId, name: nameOf(row), ok: false,
+        error: 'Conta não é ligada/desligada por aqui; use a chavinha da conta em Integrações → Anúncios. Nada foi alterado.'
+      });
+      continue;
+    }
+    if (row.platform === 'meta' && !row.metaId && !row.isDemo) {
+      results.push({
+        id: row.id, metaId: row.metaId, name: nameOf(row), ok: false,
+        error: 'Sem ID da Meta nesta linha — sincronize para habilitar o controle. Nada foi alterado.'
+      });
+      continue;
+    }
     if (action === 'ativar' || action === 'pausar') {
       await db
         .update(schema.campaignMetrics)
@@ -1358,7 +1427,9 @@ route('POST', '/platform/bulk', async (db, req, res) => {
 
   const okCount = results.filter((r) => r.ok).length;
   if (okCount === 0) {
-    return sendError(res, 400, results[0]?.error || 'Nenhuma ação foi aplicada.');
+    // Todas falharam: erro claro por item, não só o primeiro.
+    const detail = results.map((r) => `${r.name}: ${r.error || 'não aplicado'}`).join(' · ');
+    return sendError(res, 400, detail || 'Nenhuma ação foi aplicada.');
   }
   return sendJson(res, 200, { ok: true, updated: okCount, results });
 });

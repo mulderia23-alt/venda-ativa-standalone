@@ -71,7 +71,8 @@ const mockClient: metaAds.MetaClient = {
   getInsights: async (_token, _id, level) => fixture.insights[level],
   getObjectState: async (_token, metaId) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 5000, lifetimeBudgetCents: 0 }),
   updateStatus: async (_token, metaId, status) => ({ id: metaId, name: 'obj', status, effectiveStatus: status, dailyBudgetCents: 5000, lifetimeBudgetCents: 0 }),
-  updateDailyBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: cents, lifetimeBudgetCents: 0 })
+  updateDailyBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: cents, lifetimeBudgetCents: 0 }),
+  updateLifetimeBudget: async (_token, metaId, cents) => ({ id: metaId, name: 'obj', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 0, lifetimeBudgetCents: cents })
 };
 
 // ------------------------------------------------------- conexão fake no banco

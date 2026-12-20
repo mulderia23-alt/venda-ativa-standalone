@@ -29,7 +29,11 @@ const metaObjects: Record<string, any> = {
   '9001': { id: '9001', name: 'conjunto-trauma', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '3000' },
   '9002': { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' },
   // Anúncio NÃO tem daily_budget na Graph (bug 20/12, criativo IMG2).
-  '9003': { id: '9003', name: 'IMG2', status: 'ACTIVE', effective_status: 'ACTIVE', _isAd: true }
+  '9003': { id: '9003', name: 'IMG2', status: 'ACTIVE', effective_status: 'ACTIVE', _isAd: true },
+  '9004': { id: '9004', name: 'campanha-vitalicia', status: 'ACTIVE', effective_status: 'ACTIVE', lifetime_budget: '20000' },
+  '9005': { id: '9005', name: 'campanha-abo-sem-orcamento', status: 'ACTIVE', effective_status: 'ACTIVE' },
+  '9006': { id: '9006', name: 'conjunto-teimoso', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '3000', _statusNoOp: true },
+  '9010': { id: '9010', name: 'campanha-usd', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '1000' }
 };
 const graphCalls: Array<{ method: string; url: string; body: string }> = [];
 // Regressão 20/12: simula a Meta devolvendo effective_status transitório /
@@ -44,7 +48,11 @@ let budgetSideEffect: 'none' | 'effective' | 'flip' = 'none';
   let payload: unknown;
   let ok = true;
   const objMatch = url.match(/graph\.facebook\.com\/v21\.0\/(\d+)(\?|$)/);
-  if (url.includes('/act_555?')) {
+  if (url.includes('olinda.bcb.gov.br')) {
+    payload = { value: [{ cotacaoVenda: 5, dataHoraCotacao: '2026-12-20 10:00:00' }] };
+  } else if (url.includes('/act_777?')) {
+    payload = { name: 'BM2', account_status: 1, currency: 'USD' };
+  } else if (url.includes('/act_555?')) {
     payload = { name: 'AD4', account_status: 1, currency: 'BRL' };
   } else if (url.includes('/act_555/campaigns')) {
     // daily_budget já vem em centavos da Graph: "5000" = R$ 50,00
@@ -58,10 +66,11 @@ let budgetSideEffect: 'none' | 'effective' | 'flip' = 'none';
       payload = { error: { code: 100, message: '(#100) Tried accessing nonexisting field (daily_budget) on node type (Ad)' } };
     } else if (method === 'POST') {
       const params = new URLSearchParams(body);
-      if (params.get('status')) {
+      if (params.get('status') && !obj._statusNoOp) {
         obj.status = params.get('status');
         obj.effective_status = params.get('status');
       }
+      if (params.get('lifetime_budget')) obj.lifetime_budget = params.get('lifetime_budget');
       if (params.get('daily_budget')) {
         obj.daily_budget = params.get('daily_budget');
         if (budgetSideEffect === 'effective') obj.effective_status = 'IN_PROCESS';
@@ -339,6 +348,122 @@ const adBudgetCap = await callApi('POST', '/api/platform/bulk', { ids: [img2Row.
 check('orçamento em anúncio → erro claro, nenhum POST daily_budget',
   adBudgetCap.status === 400 && !graphCalls.some((c) => c.method === 'POST' && c.body.includes('daily_budget')),
   `status=${adBudgetCap.status} ${JSON.stringify(adBudgetCap.json)}`);
+
+// ---- auditoria 20/12 (regra do Marcos): ligar/desligar/orçamento SEMPRE obedece
+// Ligar de volta nos 3 níveis (anúncio, conjunto, campanha).
+const onAd = await callApi('POST', '/api/platform/bulk', { ids: [img2Row.id], action: 'ativar' }, session);
+check('ativar anúncio → ACTIVE confirmado', onAd.json?.ok === true && metaObjects['9003'].status === 'ACTIVE', JSON.stringify(onAd.json));
+const onAdset = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id], action: 'ativar' }, session);
+check('ativar conjunto → ACTIVE confirmado', onAdset.json?.ok === true && metaObjects['9001'].status === 'ACTIVE');
+const pauseCamp = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'pausar' }, session);
+check('pausar campanha → PAUSED confirmado', pauseCamp.json?.ok === true && metaObjects['9002'].status === 'PAUSED');
+const onCamp = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'ativar' }, session);
+check('ativar campanha → ACTIVE confirmado', onCamp.json?.ok === true && metaObjects['9002'].status === 'ACTIVE');
+
+// Orçamento vitalício edita lifetime_budget, nunca daily_budget.
+const [lifeRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'campaign', accountName: 'AD4', campaignName: 'campanha-vitalicia',
+  date: today, status: 'ativo', metaId: '9004', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 0, budgetCents: 20000, impressions: 0, clicks: 0
+}).returning();
+graphCalls.length = 0;
+const lifeCap = await callApi('POST', '/api/platform/bulk', { ids: [lifeRow.id], action: 'definir_orcamento', valueCents: 30000 }, session);
+check('orçamento vitalício → lifetime_budget=30000, sem daily_budget',
+  lifeCap.json?.ok === true && metaObjects['9004'].lifetime_budget === '30000' &&
+  graphCalls.some((c) => c.method === 'POST' && c.body.includes('lifetime_budget=30000') && !c.body.includes('daily_budget')),
+  JSON.stringify(graphCalls.filter((c) => c.method === 'POST')));
+
+// Sem orçamento no nível (ABO: campanha sem orçamento) recusa sem POST.
+const [aboRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'campaign', accountName: 'AD4', campaignName: 'campanha-abo-sem-orcamento',
+  date: today, status: 'ativo', metaId: '9005', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 0, budgetCents: 0, impressions: 0, clicks: 0
+}).returning();
+graphCalls.length = 0;
+const aboCap = await callApi('POST', '/api/platform/bulk', { ids: [aboRow.id], action: 'definir_orcamento', valueCents: 5000 }, session);
+check('campanha sem orçamento no nível → erro claro, nenhum POST de orçamento',
+  aboCap.status === 400 && String(aboCap.json?.error ?? '').includes('não tem orçamento neste nível') &&
+  !graphCalls.some((c) => c.method === 'POST'),
+  `status=${aboCap.status} ${JSON.stringify(aboCap.json)}`);
+
+// Conta em massa não finge pausar; id inexistente falha por item.
+const [accountRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'account', accountName: 'AD4', campaignName: '',
+  date: today, status: 'ativo', metaId: '', metaAccountId: 'act_555', effectiveStatus: '',
+  spendCents: 0, budgetCents: 0, impressions: 0, clicks: 0
+}).returning();
+const acctCap = await callApi('POST', '/api/platform/bulk', { ids: [accountRow.id, 999999], action: 'pausar' }, session);
+check('pausar conta + id inexistente → 400 com falha por item',
+  acctCap.status === 400, `status=${acctCap.status} ${JSON.stringify(acctCap.json)}`);
+const [accountAfter] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, accountRow.id));
+check('conta não foi marcada pausada localmente', accountAfter.status === 'ativo');
+
+// Massa mista: um obedece, outro a Meta não confirma → resultado por item.
+const [stubRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'adset', accountName: 'AD4', campaignName: 'campanha-cbo',
+  adsetName: 'conjunto-teimoso', date: today, status: 'ativo', metaId: '9006', metaAccountId: 'act_555',
+  effectiveStatus: 'ACTIVE', spendCents: 0, budgetCents: 3000, impressions: 0, clicks: 0
+}).returning();
+const mixedCap = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id, stubRow.id], action: 'pausar' }, session);
+const mixedResults = mixedCap.json?.results ?? [];
+check('massa: conjunto normal pausado e teimoso com erro por item',
+  mixedCap.status === 200 && mixedResults.find((r: any) => r.metaId === '9001')?.ok === true &&
+  mixedResults.find((r: any) => r.metaId === '9006')?.ok === false &&
+  String(mixedResults.find((r: any) => r.metaId === '9006')?.error ?? '').includes('não confirmou'),
+  JSON.stringify(mixedCap.json));
+check('massa: teimoso segue ACTIVE na Meta e ativo no painel (estado real)',
+  metaObjects['9006'].status === 'ACTIVE');
+const [stubAfter] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, stubRow.id));
+check('massa: linha local do teimoso reflete estado real (ativo)', stubAfter.status === 'ativo');
+const log2 = (await callApi('GET', '/api/meta/action-log', undefined, session)).json?.log ?? [];
+check('log registra erro da não-confirmação', log2.some((l: any) => l.metaId === '9006' && l.status === 'erro'));
+
+// Orçamento em conta USD: digita BRL, Meta recebe USD (cotação 5 no mock).
+const [usdRow] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'campaign', accountName: 'BM2', campaignName: 'campanha-usd',
+  date: today, status: 'ativo', metaId: '9010', metaAccountId: 'act_777', effectiveStatus: 'ACTIVE',
+  spendCents: 0, budgetCents: 5000, impressions: 0, clicks: 0
+}).returning();
+graphCalls.length = 0;
+const usdCap = await callApi('POST', '/api/platform/bulk', { ids: [usdRow.id], action: 'definir_orcamento', valueCents: 10000 }, session);
+check('orçamento R$ 100 em conta USD → daily_budget=2000 (US$ 20, cotação 5), status intacto',
+  usdCap.json?.ok === true && metaObjects['9010'].daily_budget === '2000' && metaObjects['9010'].status === 'ACTIVE' &&
+  graphCalls.some((c) => c.method === 'POST' && c.body.includes('daily_budget=2000') && !c.body.includes('status=')),
+  JSON.stringify(usdCap.json));
+
+// Sync velho não desfaz ação manual recente nem deriva de effective transitório.
+await db.update(schema.campaignMetrics).set({ status: 'pausado', budgetCents: 12345 })
+  .where(eq(schema.campaignMetrics.id, campaignRow.id));
+await db.insert(schema.metaActionLog).values([
+  { action: 'pausar', level: 'campaign', metaId: '9002', name: 'campanha-cbo', beforeValue: 'ACTIVE', afterValue: 'PAUSED', status: 'ok', detail: 'teste sync' },
+  { action: 'definir_orcamento', level: 'campaign', metaId: '9002', name: 'campanha-cbo', beforeValue: '10000', afterValue: '12345', status: 'ok', detail: 'teste sync' }
+]);
+const staleClient: any = {
+  testConnection: async () => ({ accountName: 'AD4', accountStatus: '1', currency: 'BRL' }),
+  fetchProfile: async () => ({ id: '1', name: 'x' }),
+  listAdAccounts: async () => [],
+  listCampaigns: async () => [
+    // sync buscou ANTES da pausa manual: status velho ACTIVE
+    { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effectiveStatus: 'ACTIVE', dailyBudgetCents: 10000, lifetimeBudgetCents: 0 },
+    // effective transitório com status configurado ACTIVE = ligado
+    { id: '9007', name: 'campanha-transitoria', status: 'ACTIVE', effectiveStatus: 'IN_PROCESS', dailyBudgetCents: 5000, lifetimeBudgetCents: 0 }
+  ],
+  listAdsets: async () => [],
+  listAds: async () => [],
+  getInsights: async () => [],
+  getObjectState: async () => { throw new Error('não usado'); },
+  updateStatus: async () => { throw new Error('não usado'); },
+  updateDailyBudget: async () => { throw new Error('não usado'); },
+  updateLifetimeBudget: async () => { throw new Error('não usado'); }
+};
+await metaAds.syncMetaAds(db, {}, staleClient);
+const [campSync] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, campaignRow.id));
+check('sync velho NÃO desfaz pausa manual recente nem orçamento manual recente',
+  campSync.status === 'pausado' && campSync.budgetCents === 12345, JSON.stringify(campSync));
+const transRows = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.metaId, '9007'));
+check('effective IN_PROCESS com status ACTIVE entra como ativo (interruptor ligado)',
+  transRows.length > 0 && transRows.every((r: any) => r.status === 'ativo'), JSON.stringify(transRows));
+
 
 console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} TESTE(S) FALHARAM`);
 process.exit(failures === 0 ? 0 : 1);

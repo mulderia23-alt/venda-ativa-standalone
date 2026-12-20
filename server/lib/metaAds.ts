@@ -167,7 +167,21 @@ export interface MetaClient {
     level?: 'campaign' | 'adset' | 'ad'
   ): Promise<MetaObjectState>;
   // Define o orçamento diário (centavos) e CONFIRMA relendo o objeto.
-  updateDailyBudget(token: string, metaId: string, dailyBudgetCents: number): Promise<MetaObjectState>;
+  updateDailyBudget(
+    token: string,
+    metaId: string,
+    dailyBudgetCents: number,
+    level?: 'campaign' | 'adset'
+  ): Promise<MetaObjectState>;
+  // Idem para orçamento vitalício (lifetime_budget): objeto com orçamento
+  // vitalício NÃO pode receber daily_budget, senão vira outro tipo de
+  // orçamento e o valor digitado não é o que o usuário mandou.
+  updateLifetimeBudget(
+    token: string,
+    metaId: string,
+    lifetimeBudgetCents: number,
+    level?: 'campaign' | 'adset'
+  ): Promise<MetaObjectState>;
 }
 
 // Estado relido de uma campanha/conjunto/anúncio na Meta.
@@ -511,12 +525,21 @@ export const realMetaClient: MetaClient = {
     return this.getObjectState(token, metaId, level);
   },
 
-  async updateDailyBudget(token, metaId, dailyBudgetCents) {
+  async updateDailyBudget(token, metaId, dailyBudgetCents, level) {
     if (!Number.isFinite(dailyBudgetCents) || dailyBudgetCents <= 0) {
       throw new MetaApiError('Orçamento inválido: informe um valor maior que zero.');
     }
+    // Payload leva SÓ daily_budget — nunca status (orçamento não liga/desliga).
     await graphPost(`/${metaId}`, token, { daily_budget: String(Math.round(dailyBudgetCents)) });
-    return this.getObjectState(token, metaId);
+    return this.getObjectState(token, metaId, level);
+  },
+
+  async updateLifetimeBudget(token, metaId, lifetimeBudgetCents, level) {
+    if (!Number.isFinite(lifetimeBudgetCents) || lifetimeBudgetCents <= 0) {
+      throw new MetaApiError('Orçamento inválido: informe um valor maior que zero.');
+    }
+    await graphPost(`/${metaId}`, token, { lifetime_budget: String(Math.round(lifetimeBudgetCents)) });
+    return this.getObjectState(token, metaId, level);
   }
 };
 
@@ -673,7 +696,7 @@ async function syncOneAccount(
       adsetName: '',
       adName: '',
       date: insightDateToTimestamp(ins.date),
-      status: c ? metaStatusToPanel(c.status || c.effectiveStatus) : 'pausado',
+      status: c?.status ? metaStatusToPanel(c.status) : '',
       spendCents: conv(ins.spendCents),
       budgetCents: c ? conv(c.dailyBudgetCents || c.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
@@ -693,7 +716,7 @@ async function syncOneAccount(
       adsetName: a?.name ?? ins.adsetName ?? '',
       adName: '',
       date: insightDateToTimestamp(ins.date),
-      status: a ? metaStatusToPanel(a.status || a.effectiveStatus) : 'pausado',
+      status: a?.status ? metaStatusToPanel(a.status) : '',
       spendCents: conv(ins.spendCents),
       budgetCents: a ? conv(a.dailyBudgetCents || a.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
@@ -718,7 +741,7 @@ async function syncOneAccount(
       adsetName: a?.name ?? ins.adsetName ?? '',
       adName: ad?.name ?? ins.adName ?? '',
       date: insightDateToTimestamp(ins.date),
-      status: ad ? metaStatusToPanel(ad.status || ad.effectiveStatus) : 'pausado',
+      status: ad?.status ? metaStatusToPanel(ad.status) : '',
       spendCents: conv(ins.spendCents),
       budgetCents: 0,
       impressions: ins.impressions,
@@ -756,7 +779,7 @@ async function syncOneAccount(
       rows.push({
         ...base, level: 'campaign', metaId: c.id, effectiveStatus: c.effectiveStatus,
         campaignName: c.name, adsetName: '', adName: '',
-        status: metaStatusToPanel(c.status || c.effectiveStatus),
+        status: c.status ? metaStatusToPanel(c.status) : '',
         budgetCents: conv(c.dailyBudgetCents || c.lifetimeBudgetCents)
       });
     }
@@ -765,7 +788,7 @@ async function syncOneAccount(
       rows.push({
         ...base, level: 'adset', metaId: a.id, effectiveStatus: a.effectiveStatus,
         campaignName: campaignById.get(a.campaignId)?.name ?? '', adsetName: a.name, adName: '',
-        status: metaStatusToPanel(a.status || a.effectiveStatus),
+        status: a.status ? metaStatusToPanel(a.status) : '',
         budgetCents: conv(a.dailyBudgetCents || a.lifetimeBudgetCents)
       });
     }
@@ -775,14 +798,51 @@ async function syncOneAccount(
         ...base, level: 'ad', metaId: ad.id, effectiveStatus: ad.effectiveStatus,
         campaignName: campaignById.get(ad.campaignId)?.name ?? '',
         adsetName: adsetById.get(ad.adsetId)?.name ?? '', adName: ad.name,
-        status: metaStatusToPanel(ad.status || ad.effectiveStatus), budgetCents: 0
+        status: ad.status ? metaStatusToPanel(ad.status) : '', budgetCents: 0
       });
     }
+  }
+
+  // 3c) Ação manual recente vence sync velho: se Marcos ligou/desligou ou
+  // ajustou orçamento pelo painel nos últimos 10 min (ação confirmada
+  // relendo a Meta e registrada no log), um sync que buscou a estrutura
+  // ANTES da ação não pode desfazer o interruptor/orçamento ao gravar.
+  // Fora dessa janela, a Meta volta a ser a fonte (mudança feita direto
+  // no Gerenciador aparece normalmente).
+  const recentActions = await db
+    .select()
+    .from(schema.metaActionLog)
+    .where(
+      and(
+        eq(schema.metaActionLog.status, 'ok'),
+        gte(schema.metaActionLog.createdAt, new Date(Date.now() - 10 * 60000))
+      )
+    )
+    .orderBy(schema.metaActionLog.id);
+  const manualStatus = new Map<string, string>();
+  const manualBudget = new Map<string, number>();
+  for (const a of recentActions) {
+    if (!a.metaId) continue;
+    if (a.action === 'ativar') manualStatus.set(a.metaId, 'ativo');
+    else if (a.action === 'pausar') manualStatus.set(a.metaId, 'pausado');
+    else if (a.action.includes('orcamento')) {
+      const cents = parseInt(a.afterValue, 10);
+      if (Number.isFinite(cents) && cents > 0) manualBudget.set(a.metaId, cents);
+    }
+  }
+  for (const row of rows) {
+    if (!row.metaId) continue;
+    const st = manualStatus.get(row.metaId);
+    if (st) row.status = st;
+    const bg = manualBudget.get(row.metaId);
+    if (bg && row.level !== 'ad') row.budgetCents = bg;
   }
 
   // 4) Upsert: dados da Meta vencem gasto/impressões/cliques/status/orçamento.
   // Campos utm_* nunca são tocados; linhas de demonstração nunca são alteradas
   // (se uma linha demo ocupa a chave, o dia é pulado e contado em skippedDemo).
+  // Status vazio (Meta não devolveu status configurado) preserva o anterior:
+  // interruptor nunca deriva de effective_status transitório.
   for (const row of rows) {
     counters.days.add(dayKey(row.date));
     const key = rowKey(row);
@@ -795,7 +855,7 @@ async function syncOneAccount(
       await db
         .update(schema.campaignMetrics)
         .set({
-          status: row.status,
+          status: row.status || prev.status,
           metaId: row.metaId || prev.metaId,
           metaAccountId: row.metaAccountId || prev.metaAccountId,
           effectiveStatus: row.effectiveStatus || prev.effectiveStatus,
@@ -817,7 +877,7 @@ async function syncOneAccount(
           adsetName: row.adsetName,
           adName: row.adName,
           date: row.date,
-          status: row.status,
+          status: row.status || 'pausado',
           metaId: row.metaId,
           metaAccountId: row.metaAccountId,
           effectiveStatus: row.effectiveStatus,

@@ -257,11 +257,13 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   };
 
   const runBulk = async (ids: number[], action: string, valueCents = 0) => {
+    setInfo('');
     setBusyIds(new Set(ids));
     try {
       const r = await api.bulkPlatform(ids, action, valueCents);
       const failed = r.results.filter((x) => !x.ok);
       if (failed.length > 0) {
+        setInfo('');
         setError(failed.map((f) => `${f.name}: ${f.error}`).join(' · '));
       } else {
         setError('');
@@ -299,7 +301,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const editBudget = (r: PlatformRow) => {
     const atual = ((r.budgetCents ?? 0) / 100).toFixed(2).replace('.', ',');
     const input = window.prompt(
-      `Orçamento diário de "${levelName(r)}" em R$ (convertido para a moeda da conta na Meta):`,
+      `Orçamento de "${levelName(r)}" em R$ (convertido para a moeda da conta na Meta):`,
       atual
     );
     if (input === null) return;
@@ -473,17 +475,21 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         {selected.size > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
             <span className="muted">{selected.size} selecionada(s)</span>
-            <Btn onClick={() => bulk('ativar')}>Ativar</Btn>
-            <Btn onClick={() => bulk('pausar')}>Pausar</Btn>
-            <input
-              style={{ width: 130 }}
-              placeholder="Valor R$ (orçamento)"
-              value={bulkValue}
-              onChange={(e) => setBulkValue(e.target.value)}
-            />
-            <Btn onClick={() => bulk('aumentar_orcamento')}>+ Orçamento</Btn>
-            <Btn onClick={() => bulk('diminuir_orcamento')}>− Orçamento</Btn>
-            <Btn onClick={() => bulk('definir_orcamento')}>Definir orçamento</Btn>
+            {level !== 'account' && <Btn onClick={() => bulk('ativar')}>Ativar</Btn>}
+            {level !== 'account' && <Btn onClick={() => bulk('pausar')}>Pausar</Btn>}
+            {(level === 'campaign' || level === 'adset') && (
+              <>
+                <input
+                  style={{ width: 130 }}
+                  placeholder="Valor R$ (orçamento)"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                />
+                <Btn onClick={() => bulk('aumentar_orcamento')}>+ Orçamento</Btn>
+                <Btn onClick={() => bulk('diminuir_orcamento')}>− Orçamento</Btn>
+                <Btn onClick={() => bulk('definir_orcamento')}>Definir orçamento</Btn>
+              </>
+            )}
             <Btn variant="danger" onClick={removeSelected}>
               Excluir
             </Btn>
@@ -553,7 +559,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                               type="button"
                               className="link-btn"
                               disabled={busyIds.has(r.id)}
-                              title="Editar orçamento diário na Meta"
+                              title="Editar orçamento na Meta"
                               onClick={() => editBudget(r)}
                             >
                               {fmtBRL(r.budgetCents)}
