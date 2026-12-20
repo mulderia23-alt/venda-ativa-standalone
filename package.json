@@ -18,7 +18,8 @@
     "test:control": "tsx tests/test-meta-control.ts",
     "test:layout": "tsx tests/test-layout.ts",
     "test:conta": "tsx tests/test-conta.ts",
-    "test:pixel": "tsx tests/test-pixel.ts"
+    "test:pixel": "tsx tests/test-pixel.ts",
+    "test:hierarchy": "tsx tests/test-hierarchy.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",

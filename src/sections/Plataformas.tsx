@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type PlatformRow, type MetaConnection } from '../lib/api';
 import { fmtBRL, fmtDateTime, fmtInt, fmtPct, fmtRatio, todayISO } from '../lib/format';
 import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, Toggle, useConfirm, Badge, PeriodFilter } from '../components/ui';
+import {
+  emptyHierarchy, hierarchyLabels, isHierarchyEmpty, keyForLevel, matchesHierarchy,
+  toggleHierarchy, type HierarchySelection
+} from '../lib/hierarchy';
 
 const LEVELS = [
   { id: 'account', label: 'Contas' },
@@ -40,6 +44,11 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // Seleção hierárquica (conta/campanha/conjunto marcados): filtra os
+  // níveis abaixo e NÃO se perde ao trocar de aba (bug 20/12: selecionar
+  // campanha+conjunto e ir para Anúncios mostrava todos). Separada do
+  // `selected` de ações em massa, que é por nível e limpa a cada carga.
+  const [hierarchy, setHierarchy] = useState<HierarchySelection>(emptyHierarchy());
   const [showSpend, setShowSpend] = useState(false);
   const [bulkValue, setBulkValue] = useState('');
   const [lastSync, setLastSync] = useState<string | null>(null);
@@ -68,11 +77,15 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
       .platform(platform, level, from, to)
       .then((r) => {
         setRows(r.rows);
+        // Remarca os checkboxes que fazem parte da seleção hierárquica
+        // deste nível, para a seleção continuar visível ao voltar de aba.
+        const keys =
+          level === 'account' ? hierarchy.accounts : level === 'campaign' ? hierarchy.campaigns : level === 'adset' ? hierarchy.adsets : [];
+        setSelected(new Set(r.rows.filter((row) => keys.includes(keyForLevel(level, row))).map((row) => row.id)));
         setUntracked(r.untrackedSales);
         setPageViews(r.pageViews);
         setCampaignProducts(r.campaignProducts);
         setApiEnabled(r.enabledAccounts ?? []);
-        setSelected(new Set());
         setError('');
       })
       .catch((e) => setError((e as Error).message))
@@ -122,7 +135,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
 
   useEffect(() => {
     setPage(0);
-  }, [nameFilter, statusFilter, accountFilter, productFilter, level, platform, from, to]);
+  }, [nameFilter, statusFilter, accountFilter, productFilter, level, platform, from, to, hierarchy]);
 
   // Conta desligada sai do filtro: seleção antiga volta para Todas (ligadas).
   useEffect(() => {
@@ -140,6 +153,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
     if (platform !== 'meta') return rows;
     const name = nameFilter.trim().toLowerCase();
     return rows.filter((r) => {
+      if (!matchesHierarchy(level, r, hierarchy)) return false;
       if (name && !levelName(r).toLowerCase().includes(name)) return false;
       if (statusFilter !== 'qualquer' && r.status !== statusFilter) return false;
       if (accountFilter && r.accountName !== accountFilter) return false;
@@ -147,7 +161,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, platform, nameFilter, statusFilter, accountFilter, productFilter, campaignProducts, level]);
+  }, [rows, platform, nameFilter, statusFilter, accountFilter, productFilter, campaignProducts, level, hierarchy]);
 
   const withCpv = useMemo(
     () =>
@@ -213,9 +227,33 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
 
   const toggle = (id: number) => {
     const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    const on = !next.has(id);
+    if (on) next.add(id);
+    else next.delete(id);
     setSelected(next);
+    const row = rows.find((r) => r.id === id);
+    if (row && level !== 'ad') setHierarchy((h) => toggleHierarchy(h, level, row, on));
+  };
+
+  const toggleAllPage = () => {
+    const allOn = selected.size === pageRows.length && pageRows.length > 0;
+    setSelected(allOn ? new Set() : new Set(pageRows.map((r) => r.id)));
+    if (level !== 'ad') {
+      setHierarchy((h) => pageRows.reduce((acc, r) => toggleHierarchy(acc, level, r, !allOn), h));
+    }
+  };
+
+  const clearHierarchy = () => {
+    setHierarchy(emptyHierarchy());
+    setSelected(new Set());
+  };
+
+  // Clique no nome desce um nível já filtrando por aquela linha
+  // (campanha → conjuntos dela; conjunto → anúncios dele).
+  const drillDown = (r: PlatformRow) => {
+    if (level === 'ad') return;
+    setHierarchy((h) => toggleHierarchy(h, level, r, true));
+    setLevel(level === 'account' ? 'campaign' : level === 'campaign' ? 'adset' : 'ad');
   };
 
   const runBulk = async (ids: number[], action: string, valueCents = 0) => {
@@ -362,6 +400,12 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         }
       >
         <Tabs tabs={LEVELS.map((l) => ({ id: l.id, label: l.label }))} value={level} onChange={(v) => setLevel(v as Level)} />
+        {platform === 'meta' && !isHierarchyEmpty(hierarchy) && (
+          <div className="warn-box" style={{ marginTop: 8 }}>
+            Mostrando só a seleção — {hierarchyLabels(hierarchy).join(' · ')}{' '}
+            <Btn onClick={clearHierarchy}>Limpar seleção (ver todos)</Btn>
+          </div>
+        )}
         {platform === 'meta' && (
           <>
             <p className="muted" style={{ marginTop: 8 }}>
@@ -457,11 +501,14 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
           </Empty>
         ) : platform === 'meta' ? (
           <>
+            {filtered.length === 0 && (
+              <Empty>Nenhuma linha neste nível para a seleção/filtros atuais. <Btn onClick={clearHierarchy}>Limpar seleção (ver todos)</Btn></Empty>
+            )}
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th><input type="checkbox" checked={selected.size === pageRows.length && pageRows.length > 0} onChange={() => setSelected(selected.size === pageRows.length ? new Set() : new Set(pageRows.map((r) => r.id)))} /></th>
+                    <th><input type="checkbox" checked={selected.size === pageRows.length && pageRows.length > 0} onChange={toggleAllPage} /></th>
                     <th>STATUS</th>
                     <th>{LEVEL_LABEL[level].toUpperCase()}</th>
                     {(level === 'adset' || level === 'ad') && <th>CAMPANHA</th>}
@@ -494,7 +541,9 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                           />
                         </span>
                       </td>
-                      <td>{level==='ad' && <span aria-hidden>🖼 </span>}{levelName(r)}{r.metaId && <div className="muted" style={{fontSize:11}}>ID {r.metaId}</div>}</td>
+                      <td>{level==='ad' ? <><span aria-hidden>🖼 </span>{levelName(r)}</> : (
+                        <button type="button" className="link-btn" title={`Ver ${level === 'account' ? 'campanhas' : level === 'campaign' ? 'conjuntos' : 'anúncios'} de ${levelName(r)}`} onClick={() => drillDown(r)}>{levelName(r)}</button>
+                      )}{r.metaId && <div className="muted" style={{fontSize:11}}>ID {r.metaId}</div>}</td>
                       {(level === 'adset' || level === 'ad') && <td>{r.campaignName}</td>}
                       {level === 'ad' && <td>{r.adsetName}</td>}
                       {(level === 'campaign' || level === 'adset') && (

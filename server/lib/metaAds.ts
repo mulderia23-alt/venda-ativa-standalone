@@ -177,6 +177,10 @@ export function normalizeAdAccountId(raw: string): string {
 }
 
 // ACTIVE → ativo; qualquer outro status (PAUSED, ARCHIVED, DELETED...) → pausado.
+// O interruptor do painel reflete o status CONFIGURADO (status), nunca o
+// effective_status: effective pode vir CAMPAIGN_PAUSED/IN_PROCESS/WITH_ISSUES
+// com o objeto ligado, e usar ele aqui fazia campanha ativa aparecer
+// desativada no painel (bug 20/12, ao editar orçamento e no re-sync).
 export function metaStatusToPanel(status: string): string {
   return String(status ?? '').toUpperCase() === 'ACTIVE' ? 'ativo' : 'pausado';
 }
@@ -635,7 +639,7 @@ async function syncOneAccount(
       adsetName: '',
       adName: '',
       date: insightDateToTimestamp(ins.date),
-      status: c ? metaStatusToPanel(c.effectiveStatus || c.status) : 'pausado',
+      status: c ? metaStatusToPanel(c.status || c.effectiveStatus) : 'pausado',
       spendCents: conv(ins.spendCents),
       budgetCents: c ? conv(c.dailyBudgetCents || c.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
@@ -655,7 +659,7 @@ async function syncOneAccount(
       adsetName: a?.name ?? ins.adsetName ?? '',
       adName: '',
       date: insightDateToTimestamp(ins.date),
-      status: a ? metaStatusToPanel(a.effectiveStatus || a.status) : 'pausado',
+      status: a ? metaStatusToPanel(a.status || a.effectiveStatus) : 'pausado',
       spendCents: conv(ins.spendCents),
       budgetCents: a ? conv(a.dailyBudgetCents || a.lifetimeBudgetCents) : 0,
       impressions: ins.impressions,
@@ -680,7 +684,7 @@ async function syncOneAccount(
       adsetName: a?.name ?? ins.adsetName ?? '',
       adName: ad?.name ?? ins.adName ?? '',
       date: insightDateToTimestamp(ins.date),
-      status: ad ? metaStatusToPanel(ad.effectiveStatus || ad.status) : 'pausado',
+      status: ad ? metaStatusToPanel(ad.status || ad.effectiveStatus) : 'pausado',
       spendCents: conv(ins.spendCents),
       budgetCents: 0,
       impressions: ins.impressions,
@@ -718,7 +722,7 @@ async function syncOneAccount(
       rows.push({
         ...base, level: 'campaign', metaId: c.id, effectiveStatus: c.effectiveStatus,
         campaignName: c.name, adsetName: '', adName: '',
-        status: metaStatusToPanel(c.effectiveStatus || c.status),
+        status: metaStatusToPanel(c.status || c.effectiveStatus),
         budgetCents: conv(c.dailyBudgetCents || c.lifetimeBudgetCents)
       });
     }
@@ -727,7 +731,7 @@ async function syncOneAccount(
       rows.push({
         ...base, level: 'adset', metaId: a.id, effectiveStatus: a.effectiveStatus,
         campaignName: campaignById.get(a.campaignId)?.name ?? '', adsetName: a.name, adName: '',
-        status: metaStatusToPanel(a.effectiveStatus || a.status),
+        status: metaStatusToPanel(a.status || a.effectiveStatus),
         budgetCents: conv(a.dailyBudgetCents || a.lifetimeBudgetCents)
       });
     }
@@ -737,7 +741,7 @@ async function syncOneAccount(
         ...base, level: 'ad', metaId: ad.id, effectiveStatus: ad.effectiveStatus,
         campaignName: campaignById.get(ad.campaignId)?.name ?? '',
         adsetName: adsetById.get(ad.adsetId)?.name ?? '', adName: ad.name,
-        status: metaStatusToPanel(ad.effectiveStatus || ad.status), budgetCents: 0
+        status: metaStatusToPanel(ad.status || ad.effectiveStatus), budgetCents: 0
       });
     }
   }

@@ -1205,6 +1205,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
         let before = '';
         let after = '';
         let state;
+        let statusRestored = false;
         // Moeda da conta: o painel digita/exibe BRL; a Meta recebe na moeda
         // da conta (ex.: USD). Converte nos dois sentidos com a cotação do dia.
         const acct = row.metaAccountId
@@ -1239,17 +1240,40 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           before = String(convertCentsToBrl(currentBudget, fx.rate));
           state = await realMetaClient.updateDailyBudget(conn.accessToken, metaId, next);
           after = String(convertCentsToBrl(state.dailyBudgetCents, fx.rate));
+          // Editar orçamento NUNCA muda o status (bug 20/12: aumentar/baixar
+          // orçamento desativava a campanha). O POST leva só daily_budget;
+          // se mesmo assim a Meta devolver status diferente do anterior,
+          // restaura o status anterior na hora.
+          const prevStatus = (current.status || '').toUpperCase();
+          if ((prevStatus === 'ACTIVE' || prevStatus === 'PAUSED') && state.status.toUpperCase() !== prevStatus) {
+            state = await realMetaClient.updateStatus(conn.accessToken, metaId, prevStatus);
+            statusRestored = true;
+          }
         }
+        // Status do painel = status CONFIGURADO na Meta, não o
+        // effective_status (CAMPAIGN_PAUSED/IN_PROCESS não é "desativado").
         const panelStatus =
-          (state.effectiveStatus || state.status).toUpperCase() === 'ACTIVE' ? 'ativo' : 'pausado';
+          action === 'ativar' || action === 'pausar'
+            ? state.status.toUpperCase() === 'ACTIVE'
+              ? 'ativo'
+              : 'pausado'
+            : row.status; // orçamento: status local fica EXATAMENTE como estava
         // Atualiza todas as linhas locais desse objeto (todos os dias).
+        // Ação de orçamento grava SÓ o orçamento — status/effective_status
+        // locais não são tocados, para o interruptor nunca virar sozinho.
         await db
           .update(schema.campaignMetrics)
-          .set({
-            status: panelStatus,
-            effectiveStatus: state.effectiveStatus,
-            budgetCents: convertCentsToBrl(state.dailyBudgetCents || state.lifetimeBudgetCents, fx.rate) || row.budgetCents
-          })
+          .set(
+            action === 'ativar' || action === 'pausar'
+              ? {
+                  status: panelStatus,
+                  effectiveStatus: state.effectiveStatus,
+                  budgetCents: convertCentsToBrl(state.dailyBudgetCents || state.lifetimeBudgetCents, fx.rate) || row.budgetCents
+                }
+              : {
+                  budgetCents: convertCentsToBrl(state.dailyBudgetCents || state.lifetimeBudgetCents, fx.rate) || row.budgetCents
+                }
+          )
           .where(eq(schema.campaignMetrics.metaId, metaId));
         await db.insert(schema.metaActionLog).values({
           action,
@@ -1259,7 +1283,7 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           beforeValue: before,
           afterValue: after,
           status: 'ok',
-          detail: `Confirmado relendo o objeto na Meta. Moeda da conta: ${fx.currency}, cotação ${fx.rate} BRL (${fx.source}).`
+          detail: `Confirmado relendo o objeto na Meta. Moeda da conta: ${fx.currency}, cotação ${fx.rate} BRL (${fx.source}).${statusRestored ? ' Status restaurado após edição de orçamento (orçamento não altera status).' : ''}`
         });
         results.push({
           id: row.id,

@@ -323,3 +323,109 @@ th{height:48px;font-size:11px} td{height:52px}
 @media(max-width:1100px){.dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.span3,.span4{grid-column:span 2}}
 
 .filters .field{min-width:0}.filters select{min-width:170px}.filters input[type=date]{width:150px}
+
+/* ===== Mobile 100% (19/12/2026) — gaveta, grades e tabelas no celular =====
+   Estas regras vêm por último de propósito: o bloco "Padrão UTMify" acima
+   anulava as media queries antigas (sidebar 260px fixa empurrando o
+   conteúdo para baixo da dobra no iPhone). Desktop não muda. */
+.mobile-menu-btn{display:none}
+.sidebar-overlay{display:none}
+@media (max-width:768px){
+  html,body{overflow-x:clip}
+  body{font-size:14px}
+  img,svg,video{max-width:100%}
+  /* iOS: fonte >=16px nos campos evita o zoom automático ao tocar */
+  input,select,textarea{font-size:16px;min-height:44px}
+  .layout{display:block;min-height:100dvh}
+  .main{width:100%;min-width:0;padding:0 12px calc(40px + env(safe-area-inset-bottom))}
+  /* Menu vira gaveta lateral */
+  .sidebar,.sidebar.collapsed{
+    position:fixed;top:0;left:0;bottom:0;z-index:90;
+    width:min(84vw,300px);height:100dvh;padding:14px 12px calc(14px + env(safe-area-inset-bottom));
+    transform:translateX(-105%);transition:transform .22s ease;
+    box-shadow:0 0 40px rgba(0,0,0,.5);
+  }
+  .sidebar.open{transform:translateX(0)}
+  .sidebar.collapsed .nav-label,.sidebar.collapsed .brand-text{display:block}
+  .sidebar.collapsed .nav-item{justify-content:flex-start;padding:0 12px}
+  .collapse-btn{display:none}
+  .sidebar-overlay{display:block;position:fixed;inset:0;z-index:89;background:rgba(8,12,24,.66)}
+  .nav-item{height:48px;font-size:15px}
+  .sidebar-foot .btn{min-height:48px}
+  /* Topbar compacta, tudo tocável */
+  .topbar{height:auto;min-height:56px;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:6px;padding:8px 0;margin-bottom:6px;position:sticky;top:0;z-index:40;background:var(--bg)}
+  .mobile-menu-btn{display:flex;align-items:center;justify-content:center;width:44px;height:44px;flex-shrink:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;color:var(--text);font-size:20px}
+  .topbar-title{min-width:0;flex:1}
+  .topbar-title h2{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .topbar-lang{display:none}
+  .icon-btn{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+  .user-chip{padding:5px;flex-shrink:0}
+  .user-chip-name{display:none}
+  .page-head{flex-wrap:wrap;gap:8px;margin:10px 0}
+  .page-head h1{font-size:20px}
+  /* Filtros em grade de 2 colunas, sem estourar */
+  .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:8px 0 14px}
+  .filters .field{min-width:0}
+  .filters select,.filters input[type=date],.filters input{width:100%;min-width:0;height:44px}
+  .filter-bar{gap:8px}
+  .filter-bar .field{flex:1 1 150px;min-width:0}
+  .period{width:100%}
+  .period input{flex:1 1 130px;min-width:0;width:auto}
+  .preset-btn{min-height:40px;padding:8px 14px}
+  /* Cards de métrica: 2 por linha */
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .span2,.span3,.span4{grid-column:span 2}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat{min-height:96px;padding:12px}
+  .stat-value{font-size:20px;overflow-wrap:anywhere}
+  .stat-label{font-size:12px}
+  .grid-2,.grid-3,.grid-4{grid-template-columns:minmax(0,1fr)}
+  .card-head{flex-direction:column;gap:8px;padding:12px 12px 0}
+  .card-body{padding:12px}
+  .card-actions{width:100%}
+  .card-actions .btn{flex:1 1 auto}
+  /* Tabelas: rolagem horizontal contida no cartão, página não anda de lado */
+  .table-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  th{height:auto;padding:10px}
+  td{height:auto;padding:10px}
+  .tabs{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{flex-shrink:0;height:42px}
+  .btn{min-height:44px}
+  .row>input,.row>select{flex:1 1 150px;min-width:0;width:auto!important;max-width:100%}
+  .row>.btn{flex:1 1 auto}
+  .form-grid{grid-template-columns:minmax(0,1fr)}
+  .funnel-row{grid-template-columns:104px minmax(0,1fr) 50px;gap:8px}
+  .hbar-row{grid-template-columns:84px minmax(0,1fr) 76px;gap:8px;font-size:12px}
+  .hour-bars{gap:2px;height:120px}
+  .hour-pct{display:none}
+  .hour-label{font-size:8px}
+  .ring{margin-right:8px}
+  .ring b{width:56px;height:56px}
+  .metrics-panel{width:100%;position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}
+  .edit-bar{flex-wrap:wrap}
+  .edit-bar .grow{flex:1 1 100%;order:-1}
+  .modal-overlay{padding:12px;align-items:flex-end}
+  .modal{max-height:92dvh}
+  .col-modal{columns:1}
+  .modal-close{width:44px;height:44px}
+  .toast{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));max-width:none}
+  .account-row{flex-wrap:wrap}
+  .pagination{flex-wrap:wrap;justify-content:space-between}
+  .pagination .btn{min-height:44px}
+  .switch{width:46px;height:28px}
+  .switch-knob{width:20px;height:20px}
+  .switch-on .switch-knob{transform:translateX(18px)}
+  .info-tip{width:22px;height:22px}
+  .info-tip-bubble{width:min(220px,72vw)}
+  .login-wrap{padding:16px;min-height:100dvh}
+  .login-card{padding:26px 20px}
+  .login-card .btn{width:100%}
+  .demo-banner,.error-box{flex-wrap:wrap}
+  pre.code{max-width:100%}
+}
+@media (max-width:380px){
+  .dash-grid,.stats{grid-template-columns:minmax(0,1fr)}
+  .span2,.span3,.span4{grid-column:span 1}
+  .filters{grid-template-columns:minmax(0,1fr)}
+}

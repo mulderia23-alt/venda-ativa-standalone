@@ -30,6 +30,9 @@ const metaObjects: Record<string, any> = {
   '9002': { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }
 };
 const graphCalls: Array<{ method: string; url: string; body: string }> = [];
+// Regressão 20/12: simula a Meta devolvendo effective_status transitório /
+// status virado logo após editar orçamento.
+let budgetSideEffect: 'none' | 'effective' | 'flip' = 'none';
 
 (globalThis as any).fetch = (async (input: any, init: any = {}) => {
   const url = String(input);
@@ -52,7 +55,11 @@ const graphCalls: Array<{ method: string; url: string; body: string }> = [];
         obj.status = params.get('status');
         obj.effective_status = params.get('status');
       }
-      if (params.get('daily_budget')) obj.daily_budget = params.get('daily_budget');
+      if (params.get('daily_budget')) {
+        obj.daily_budget = params.get('daily_budget');
+        if (budgetSideEffect === 'effective') obj.effective_status = 'IN_PROCESS';
+        if (budgetSideEffect === 'flip') { obj.status = 'PAUSED'; obj.effective_status = 'PAUSED'; }
+      }
       payload = { success: true };
     } else {
       payload = { ...obj };
@@ -152,6 +159,42 @@ check('orçamento local confirmado = 6000', adsetBudget.budgetCents === 6000);
 // definir orçamento na campanha CBO
 const setCap = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'definir_orcamento', valueCents: 10000 }, session);
 check('definir orçamento CBO → 10000 na Meta', setCap.json?.ok === true && metaObjects['9002'].daily_budget === '10000');
+
+// ---- regressão 20/12: editar orçamento NUNCA desativa a campanha
+// (a) effective_status transitório (IN_PROCESS) com status ACTIVE:
+//     o painel não pode marcar pausado nem virar o interruptor.
+budgetSideEffect = 'effective';
+graphCalls.length = 0;
+const downCap = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'diminuir_orcamento', valueCents: 2000 }, session);
+check('baixar orçamento → ok e status do resultado segue ativo',
+  downCap.json?.ok === true && downCap.json?.results?.[0]?.status === 'ativo', JSON.stringify(downCap.json));
+check('POST de orçamento NÃO leva status no payload',
+  graphCalls.some((c) => c.method === 'POST' && c.body.includes('daily_budget=8000') && !c.body.includes('status=')),
+  JSON.stringify(graphCalls.filter((c) => c.method === 'POST')));
+const [campAfterDown] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, campaignRow.id));
+check('baixar orçamento: linha local segue ativo, orçamento 8000',
+  campAfterDown.status === 'ativo' && campAfterDown.budgetCents === 8000, JSON.stringify(campAfterDown));
+check('status na Meta segue ACTIVE após baixar orçamento', metaObjects['9002'].status === 'ACTIVE');
+
+// (b) se a Meta virar o status junto com o orçamento, o painel restaura.
+budgetSideEffect = 'flip';
+graphCalls.length = 0;
+const upCap = await callApi('POST', '/api/platform/bulk', { ids: [campaignRow.id], action: 'aumentar_orcamento', valueCents: 2000 }, session);
+check('aumentar orçamento → ok e status do resultado segue ativo',
+  upCap.json?.ok === true && upCap.json?.results?.[0]?.status === 'ativo', JSON.stringify(upCap.json));
+check('status virado pela Meta foi restaurado para ACTIVE',
+  metaObjects['9002'].status === 'ACTIVE' && metaObjects['9002'].daily_budget === '10000',
+  JSON.stringify(metaObjects['9002']));
+check('restauração foi um POST status=ACTIVE separado do orçamento',
+  graphCalls.some((c) => c.method === 'POST' && c.body.includes('status=ACTIVE')) &&
+  graphCalls.some((c) => c.method === 'POST' && c.body.includes('daily_budget=10000') && !c.body.includes('status=')),
+  JSON.stringify(graphCalls.filter((c) => c.method === 'POST')));
+const [campAfterUp] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, campaignRow.id));
+check('aumentar orçamento: linha local segue ativo, orçamento 10000',
+  campAfterUp.status === 'ativo' && campAfterUp.budgetCents === 10000, JSON.stringify(campAfterUp));
+budgetSideEffect = 'none';
+// Volta o effective_status do mock ao normal para os checks seguintes.
+metaObjects['9002'].effective_status = 'ACTIVE';
 
 // diminuir até zero é recusado sem tocar na Meta
 const zeroCap = await callApi('POST', '/api/platform/bulk', { ids: [adsetRow.id], action: 'diminuir_orcamento', valueCents: 6000 }, session);

@@ -123,6 +123,7 @@ export default function App() {
   const [syncMsg, setSyncMsg] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('va-menu') === '1');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [hideValues, setHideValues] = useState(false);
   const [editSignal, setEditSignal] = useState(0);
   const [toast, setToast] = useState('');
@@ -195,13 +196,16 @@ export default function App() {
 
   const goSection = (id: SectionId) => {
     setSection(id);
+    setMenuOpen(false);
+    window.scrollTo(0, 0);
     if (['google','taboola'].includes(id)) setToast(`${TITLES[id]} não conectado — sem dados reais ainda. Conecte em Integrações quando houver integração.`);
     else setToast('');
   };
 
   return (
     <div className={`layout ${hideValues ? 'hide-values' : ''}`}>
-      <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
+      {menuOpen && <div className="sidebar-overlay" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+      <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${menuOpen ? 'open' : ''}`}>
         <div className="brand-row">
           <span className="brand-mark">V$</span>
           <span className="brand-text"><span className="brand-name" style={{fontSize:18}}>Venda Ativa</span></span>
@@ -220,14 +224,15 @@ export default function App() {
 
       <main className="main">
         <div className="topbar">
+          <button className="mobile-menu-btn" aria-label="Abrir menu" onClick={() => setMenuOpen(true)}>☰</button>
           <div className="topbar-title"><h2>Dashboard - Principal</h2></div>
           <button className="icon-btn" title={hideValues ? 'Mostrar valores' : 'Ocultar valores'} onClick={() => setHideValues(!hideValues)}>{hideValues ? '🙈' : '👁'}</button>
           <button className="icon-btn" title="Tema escuro (padrão)" onClick={() => setToast('Tema escuro azul-marinho é o padrão do painel.')}>🎨</button>
           <button className="icon-btn" title="Editar dashboard" onClick={() => { setSection('resumo'); setEditSignal((n) => n + 1); }}>✏️</button>
-          <span className="muted">PT-BR</span>
+          <span className="muted topbar-lang">PT-BR</span>
           <button className="user-chip" onClick={() => setSection('conta')} title={me?.email ?? 'Minha conta'}>
             <span className="user-avatar">{(me?.name?.trim()?.[0] || 'M').toUpperCase()}</span>
-            <span>{me?.name || 'Marcos'}<br /><small className="muted">Usuário</small></span>
+            <span className="user-chip-name">{me?.name || 'Marcos'}<br /><small className="muted">Usuário</small></span>
           </button>
         </div>
         {toast && <div className="toast" onClick={() => setToast('')}>{toast}</div>}
