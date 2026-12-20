@@ -4,6 +4,7 @@
   "functions": {
     "api/index.ts": { "includeFiles": "drizzle/**" },
     "api/webhooks/wiapy.ts": { "includeFiles": "drizzle/**" },
+    "api/webhooks/hotmart.ts": { "includeFiles": "drizzle/**" },
     "api/events/collect.ts": { "includeFiles": "drizzle/**" }
   },
   "rewrites": [

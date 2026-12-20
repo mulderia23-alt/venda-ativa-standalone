@@ -5,7 +5,7 @@
 // coletor /api/events/collect e aparecem em Eventos/Resumo.
 // O token da Conversions API NUNCA vai para a página: fica só no servidor.
 
-export const PIXEL_SCRIPT_VERSION = 'v1';
+export const PIXEL_SCRIPT_VERSION = 'v2';
 
 export const UTM_KEYS = [
   'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
@@ -148,6 +148,17 @@ function vaRewriteCheckout(params,domains){
       var fbc=vaCookie('_fbc'),fbp=vaCookie('_fbp');
       if(fbc)u.searchParams.set('fbc',fbc);
       if(fbp)u.searchParams.set('fbp',fbp);
+      // Hotmart não devolve utm_* no webhook: volta origin {src,sck,xcod}.
+      // xcod = visitorId (recupera as UTMs completas no painel) e
+      // sck = id do anúncio (utm_content "nome|id", até 30 caracteres).
+      if(u.hostname==='pay.hotmart.com'||u.hostname.endsWith('.hotmart.com')){
+        if(!params.xcod)u.searchParams.set('xcod',vaVisitorId());
+        if(!params.sck&&params.utm_content){
+          var parts=String(params.utm_content).split('|');
+          var adId=(parts[parts.length-1]||'').trim();
+          if(adId&&adId!==params.utm_content)u.searchParams.set('sck',adId.slice(0,30));
+        }
+      }
       a.href=u.toString();
     }catch(e){}
   });
@@ -192,7 +203,16 @@ function send(name,extra){
     if(navigator.sendBeacon){navigator.sendBeacon(ORIGIN+'/api/events/collect',new Blob([body],{type:'text/plain'}));}
     else{fetch(ORIGIN+'/api/events/collect',{method:'POST',headers:{'Content-Type':'text/plain'},body:body,keepalive:true});}
   }catch(e){}
-  if(window.fbq){try{window.fbq('track',name,{},{eventID:id});}catch(e){}}
+  if(window.fbq){try{
+    var custom={};
+    if(cfg&&cfg.valueCents>0&&(name==='ViewContent'||name==='InitiateCheckout'||name==='AddToCart')){
+      custom.value=cfg.valueCents/100;custom.currency=cfg.currency||'BRL';
+      if(cfg.contentName)custom.content_name=cfg.contentName;
+      custom.content_type='product';
+      if(name==='InitiateCheckout')custom.num_items=1;
+    }
+    window.fbq('track',name,custom,{eventID:id});
+  }catch(e){}}
   return id;
 }
 function matchRule(href,text){

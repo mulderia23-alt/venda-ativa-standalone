@@ -207,6 +207,11 @@ export const pixels = pgTable('pixels', {
   product: text('product').notNull().default('Qualquer'),
   ipMode: text('ip_mode').notNull().default('ipv6_ipv4'), // ipv6_ipv4 | ipv4 | ipv6 | nao_enviar
   checkoutDomains: text('checkout_domains').notNull().default('pay.wiapy.com'),
+  // Valor/moeda/nome do produto para ViewContent/InitiateCheckout no fbq
+  // (ex.: Kit PT/IT 1200 EUR). 0 = não enviar valor.
+  valueCents: integer('value_cents').notNull().default(0),
+  currency: text('currency').notNull().default('BRL'),
+  contentName: text('content_name').notNull().default(''),
   // Token da Conversions API (opcional, por pixel). Guardado só no banco do usuário.
   // Nunca é devolvido pela API — só um flag "configurado". Prefira META_CAPI_TOKEN (env).
   accessToken: text('access_token').notNull().default(''),

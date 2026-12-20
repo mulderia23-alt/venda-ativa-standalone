@@ -242,6 +242,60 @@ export async function seedIfEmpty(db: DB): Promise<void> {
       token: ''
     });
   }
+  // Kit do Anfitrião Portugal/Itália (ordem do Marcos 20/12): pixels Meta
+  // próprios por país ligados às páginas /portugal/ e /italia/ e webhooks
+  // Hotmart dos dois produtos. Idempotente por publicId/nome — roda em todo
+  // cold start sem duplicar e sem tocar no pixel BR (airbn-2) nem no Wiapy.
+  // O produto de cada pixel é o nome exato na Hotmart: é por ele que a venda
+  // casa com o pixel certo no maybeSendPurchase.
+  const kitPixels = [
+    {
+      publicId: 'kit-portugal',
+      name: 'Kit Anfitriao Portugal',
+      pixelId: '2419630425450476',
+      product: 'Kit do Anfitrião 5 Estrelas — 500+ Modelos Editáveis no Canva',
+      contentName: 'Kit do Anfitrião 5 Estrelas — Portugal'
+    },
+    {
+      publicId: 'kit-italia',
+      name: 'Kit Host Italia',
+      pixelId: '1857231755322367',
+      product: 'Kit Host 5 Stelle — 500+ Modelli Modificabili su Canva',
+      contentName: 'Kit Host 5 Stelle — Italia'
+    }
+  ];
+  const existingPixels = await db.select().from(schema.pixels);
+  for (const kp of kitPixels) {
+    if (existingPixels.some((p) => p.publicId === kp.publicId)) continue;
+    await db.insert(schema.pixels).values({
+      platform: 'meta',
+      name: kp.name,
+      publicId: kp.publicId,
+      enabled: true,
+      pixelId: kp.pixelId,
+      initiateCheckoutEnabled: true,
+      icRuleType: 'contem',
+      icRuleText: 'pay.hotmart.com/',
+      purchaseTrigger: 'aprovadas',
+      valueMode: 'total',
+      product: kp.product,
+      checkoutDomains: 'pay.hotmart.com',
+      valueCents: 1200,
+      currency: 'EUR',
+      contentName: kp.contentName,
+      accessToken: ''
+    });
+  }
+  const existingWebhooks = await db.select().from(schema.webhooks);
+  for (const name of ['Hotmart — Kit Portugal', 'Hotmart — Kit Itália']) {
+    if (existingWebhooks.some((w) => w.platform === 'hotmart' && w.name === name)) continue;
+    await db.insert(schema.webhooks).values({
+      platform: 'hotmart',
+      name,
+      status: 'ativo',
+      token: ''
+    });
+  }
   // Conta de acesso ao painel (uma única vez, só se não existir nenhum usuário).
   // A senha inicial vem SEMPRE da env DASHBOARD_PASSWORD em runtime — nunca há
   // senha fixa no código. Sem a env, o seed falha de forma visível nos logs e

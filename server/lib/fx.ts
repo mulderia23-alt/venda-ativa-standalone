@@ -32,12 +32,14 @@ export async function getFxRateToBrl(
   }
   const cached = cache.get(currency);
   if (cached && Date.now() - (fetchedAt.get(currency) ?? 0) < TTL_MS) return cached;
-  // USD: PTAX do Banco Central primeiro (AwesomeAPI limita IP de nuvem, 429).
-  if (currency === 'USD') {
+  // USD/EUR: PTAX do Banco Central primeiro (AwesomeAPI limita IP de nuvem, 429).
+  if (currency === 'USD' || currency === 'EUR') {
     try {
       const fmt = (d: Date) => d.toLocaleDateString('en-US', { timeZone: 'America/Sao_Paulo' }).replace(/\//g, '-');
       const end = new Date(); const start = new Date(Date.now() - 7 * 86400000);
-      const url = `https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial='${fmt(start)}'&@dataFinalCotacao='${fmt(end)}'&$orderby=dataHoraCotacao%20desc&$top=1&$format=json`;
+      const url = currency === 'USD'
+        ? `https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial='${fmt(start)}'&@dataFinalCotacao='${fmt(end)}'&$orderby=dataHoraCotacao%20desc&$top=1&$format=json`
+        : `https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoMoedaPeriodo(moeda=@moeda,dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@moeda='${currency}'&@dataInicial='${fmt(start)}'&@dataFinalCotacao='${fmt(end)}'&$orderby=dataHoraCotacao%20desc&$top=1&$format=json`;
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
       const json = (await res.json().catch(() => null)) as { value?: Array<{ cotacaoVenda?: number; dataHoraCotacao?: string }> } | null;
       const row = json?.value?.[0];

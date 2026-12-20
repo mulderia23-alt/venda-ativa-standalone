@@ -670,7 +670,15 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
   const externalId = order.externalId || `order-${order.id}`;
   try {
     const all = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
-    const pixels = all.filter(
+    // Produto exato vence: venda do Kit Portugal casa só com o pixel de
+    // Portugal (nunca com o BR "Qualquer" nem com o da Itália). Sem exato,
+    // cai na regra antiga (substring / Qualquer).
+    const exact = all.filter(
+      (px) => px.enabled && px.product && px.product !== 'Qualquer' &&
+        (px.product.toLowerCase() === order.product.toLowerCase() ||
+          order.product.toLowerCase().startsWith(px.product.toLowerCase()))
+    );
+    const pixels = exact.length > 0 ? exact : all.filter(
       (px) =>
         px.enabled &&
         (!px.product || px.product === 'Qualquer' || order.product.toLowerCase().includes(px.product.toLowerCase()))
@@ -1648,6 +1656,9 @@ function pixelValues(b: Record<string, unknown>) {
     product: String(b.product ?? 'Qualquer') || 'Qualquer',
     ipMode: String(b.ipMode ?? 'ipv6_ipv4'),
     checkoutDomains: String(b.checkoutDomains ?? 'pay.wiapy.com') || 'pay.wiapy.com',
+    valueCents: Number.isFinite(Number(b.valueCents)) ? Math.round(Number(b.valueCents)) : 0,
+    currency: String(b.currency ?? 'BRL') || 'BRL',
+    contentName: String(b.contentName ?? ''),
     ...(typeof b.accessToken === 'string' && b.accessToken.length > 0
       ? { accessToken: b.accessToken }
       : {})
@@ -1759,7 +1770,10 @@ route('GET', '/pixel/config', async (db, req, res) => {
       icRuleType: row.icRuleType,
       icRuleText: row.icRuleText,
       keywordEnabled: row.keywordEnabled,
-      checkoutDomains: row.checkoutDomains
+      checkoutDomains: row.checkoutDomains,
+      valueCents: row.valueCents,
+      currency: row.currency,
+      contentName: row.contentName
     }
   });
 });

@@ -43,6 +43,13 @@
       "when": 1797552747517,
       "tag": "0005_pixel-utms",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797776906205,
+      "tag": "0006_pixel-valor-moeda",
+      "breakpoints": true
     }
   ]
 }
