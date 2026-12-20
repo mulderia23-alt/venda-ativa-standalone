@@ -1217,13 +1217,25 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           state = await realMetaClient.updateStatus(
             conn.accessToken,
             metaId,
-            action === 'ativar' ? 'ACTIVE' : 'PAUSED'
+            action === 'ativar' ? 'ACTIVE' : 'PAUSED',
+            // Nível certo na releitura: anúncio não tem daily_budget
+            // (pedir esse campo num Ad = erro #100, bug 20/12 IMG2).
+            row.level === 'ad' || row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
           );
           after = state.effectiveStatus || state.status;
         } else {
+          if (row.level === 'ad') {
+            // Anúncio não tem orçamento próprio na Meta (fica na campanha/
+            // conjunto) — nunca mandar daily_budget para um Ad.
+            throw new Error('Anúncio não tem orçamento próprio na Meta; edite o orçamento da campanha ou do conjunto. Nada foi alterado.');
+          }
           // Orçamento: relê o valor atual na Meta antes de somar/subtrair,
           // para não dobrar em cima de número velho do painel.
-          const current = await realMetaClient.getObjectState(conn.accessToken, metaId);
+          const current = await realMetaClient.getObjectState(
+            conn.accessToken,
+            metaId,
+            row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
+          );
           const currentBudget = current.dailyBudgetCents; // centavos na moeda da conta
           const valueInCurrency = convertBrlCentsToCurrency(value, fx.rate);
           const next =
@@ -1246,7 +1258,12 @@ route('POST', '/platform/bulk', async (db, req, res) => {
           // restaura o status anterior na hora.
           const prevStatus = (current.status || '').toUpperCase();
           if ((prevStatus === 'ACTIVE' || prevStatus === 'PAUSED') && state.status.toUpperCase() !== prevStatus) {
-            state = await realMetaClient.updateStatus(conn.accessToken, metaId, prevStatus);
+            state = await realMetaClient.updateStatus(
+              conn.accessToken,
+              metaId,
+              prevStatus,
+              row.level === 'adset' || row.level === 'campaign' ? row.level : undefined
+            );
             statusRestored = true;
           }
         }

@@ -27,7 +27,9 @@ const db = await getDb();
 // Estado "na Meta" dos objetos; o POST altera e o GET relê (confirmação).
 const metaObjects: Record<string, any> = {
   '9001': { id: '9001', name: 'conjunto-trauma', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '3000' },
-  '9002': { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }
+  '9002': { id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' },
+  // Anúncio NÃO tem daily_budget na Graph (bug 20/12, criativo IMG2).
+  '9003': { id: '9003', name: 'IMG2', status: 'ACTIVE', effective_status: 'ACTIVE', _isAd: true }
 };
 const graphCalls: Array<{ method: string; url: string; body: string }> = [];
 // Regressão 20/12: simula a Meta devolvendo effective_status transitório /
@@ -49,7 +51,12 @@ let budgetSideEffect: 'none' | 'effective' | 'flip' = 'none';
     payload = { data: [{ id: '9002', name: 'campanha-cbo', status: 'ACTIVE', effective_status: 'ACTIVE', daily_budget: '5000' }] };
   } else if (objMatch && metaObjects[objMatch[1]]) {
     const obj = metaObjects[objMatch[1]];
-    if (method === 'POST') {
+    const fields = new URL(url).searchParams.get('fields') ?? '';
+    if (obj._isAd && method === 'GET' && fields.includes('daily_budget')) {
+      // Igual à Graph real: campo inexistente em Ad = erro #100.
+      ok = false;
+      payload = { error: { code: 100, message: '(#100) Tried accessing nonexisting field (daily_budget) on node type (Ad)' } };
+    } else if (method === 'POST') {
       const params = new URLSearchParams(body);
       if (params.get('status')) {
         obj.status = params.get('status');
@@ -301,6 +308,37 @@ for (const level of ['campaign', 'adset'] as const) {
     cap.json?.rowsInitiateCheckout === 4 && rowsL.reduce((s: number, r: any) => s + r.salesApproved, 0) >= 3,
     JSON.stringify(rowsL.map((r: any) => [r.campaignName, r.adsetName, r.initiateCheckout, r.salesApproved])));
 }
+
+// ---- regressão 20/12: pausar ANÚNCIO (criativo) não pode pedir daily_budget
+// Bug real: IMG2 CPC R$ 4,18 não pausava — a releitura de confirmação pedia
+// daily_budget num Ad e a Graph devolvia (#100) nonexisting field.
+const [img2Row] = await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'ad', accountName: 'AD4', campaignName: 'campanha-cbo',
+  adsetName: 'conjunto-trauma', adName: 'IMG2', date: new Date(today.getTime() - 86400000), status: 'ativo',
+  metaId: '9003', metaAccountId: 'act_555', effectiveStatus: 'ACTIVE',
+  spendCents: 835, budgetCents: 0, impressions: 100, clicks: 2
+}).returning();
+graphCalls.length = 0;
+const pauseAdCap = await callApi('POST', '/api/platform/bulk', { ids: [img2Row.id], action: 'pausar' }, session);
+check('pausar anúncio IMG2 → 200 ok (sem erro #100 daily_budget)',
+  pauseAdCap.status === 200 && pauseAdCap.json?.ok === true && pauseAdCap.json?.results?.[0]?.status === 'pausado',
+  JSON.stringify(pauseAdCap.json));
+check('POST de pausa do anúncio leva status=PAUSED e NÃO leva daily_budget',
+  graphCalls.some((c) => c.method === 'POST' && c.url.includes('/9003') && c.body.includes('status=PAUSED') && !c.body.includes('daily_budget')),
+  JSON.stringify(graphCalls));
+check('releitura do anúncio NÃO pede daily_budget nos fields',
+  graphCalls.filter((c) => c.method === 'GET' && c.url.includes('/9003')).every((c) => !decodeURIComponent(c.url).includes('daily_budget')) &&
+  graphCalls.some((c) => c.method === 'GET' && c.url.includes('/9003')),
+  JSON.stringify(graphCalls.filter((c) => c.url.includes('/9003'))));
+check('anúncio ficou PAUSED na Meta (mock)', metaObjects['9003'].status === 'PAUSED' && metaObjects['9003'].effective_status === 'PAUSED');
+const [img2After] = await db.select().from(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, img2Row.id));
+check('linha local do anúncio: pausado', img2After.status === 'pausado' && img2After.effectiveStatus === 'PAUSED');
+// Orçamento em anúncio é recusado sem tocar na Meta.
+graphCalls.length = 0;
+const adBudgetCap = await callApi('POST', '/api/platform/bulk', { ids: [img2Row.id], action: 'definir_orcamento', valueCents: 5000 }, session);
+check('orçamento em anúncio → erro claro, nenhum POST daily_budget',
+  adBudgetCap.status === 400 && !graphCalls.some((c) => c.method === 'POST' && c.body.includes('daily_budget')),
+  `status=${adBudgetCap.status} ${JSON.stringify(adBudgetCap.json)}`);
 
 console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} TESTE(S) FALHARAM`);
 process.exit(failures === 0 ? 0 : 1);

@@ -151,9 +151,21 @@ export interface MetaClient {
   ): Promise<MetaInsightRow[]>;
   // Fase 2 — controle real na Graph API (exige ads_management):
   // lê o estado atual do objeto (status/effective_status/orçamento).
-  getObjectState(token: string, metaId: string): Promise<MetaObjectState>;
+  // ANÚNCIO não tem daily_budget/lifetime_budget na Graph: pedir esses
+  // campos num Ad devolve (#100) Tried accessing nonexisting field
+  // (daily_budget) — era o bug 20/12 que impedia pausar criativo (IMG2).
+  getObjectState(
+    token: string,
+    metaId: string,
+    level?: 'campaign' | 'adset' | 'ad'
+  ): Promise<MetaObjectState>;
   // Pausa/ativa e CONFIRMA relendo o objeto; devolve o estado relido.
-  updateStatus(token: string, metaId: string, status: 'ACTIVE' | 'PAUSED'): Promise<MetaObjectState>;
+  updateStatus(
+    token: string,
+    metaId: string,
+    status: 'ACTIVE' | 'PAUSED',
+    level?: 'campaign' | 'adset' | 'ad'
+  ): Promise<MetaObjectState>;
   // Define o orçamento diário (centavos) e CONFIRMA relendo o objeto.
   updateDailyBudget(token: string, metaId: string, dailyBudgetCents: number): Promise<MetaObjectState>;
 }
@@ -458,10 +470,31 @@ export const realMetaClient: MetaClient = {
       }));
   },
 
-  async getObjectState(token, metaId) {
-    const row = (await graphGet(`/${metaId}`, token, {
-      fields: 'id,name,status,effective_status,daily_budget,lifetime_budget'
-    })) as Record<string, unknown>;
+  async getObjectState(token, metaId, level) {
+    // Anúncio (Ad) NÃO tem daily_budget/lifetime_budget: pedir esses campos
+    // devolve (#100) Tried accessing nonexisting field (daily_budget) e a
+    // confirmação da pausa falhava, com o interruptor voltando ligado
+    // (bug 20/12, criativo IMG2). Campanha/conjunto seguem lendo orçamento.
+    const baseFields = 'id,name,status,effective_status';
+    const read = async (fields: string) =>
+      (await graphGet(`/${metaId}`, token, { fields })) as Record<string, unknown>;
+    let row: Record<string, unknown>;
+    if (level === 'ad') {
+      row = await read(baseFields);
+    } else {
+      try {
+        row = await read(`${baseFields},daily_budget,lifetime_budget`);
+      } catch (e) {
+        // Nível desconhecido e objeto sem orçamento (ex.: anúncio): relê
+        // só os campos que todo objeto tem, em vez de falhar a ação.
+        const msg = e instanceof Error ? e.message : '';
+        if (e instanceof MetaApiError && e.code === 100 && /nonexisting field \(daily_budget\)/.test(msg)) {
+          row = await read(baseFields);
+        } else {
+          throw e;
+        }
+      }
+    }
     return {
       id: String(row.id ?? metaId),
       name: String(row.name ?? ''),
@@ -471,10 +504,11 @@ export const realMetaClient: MetaClient = {
     };
   },
 
-  async updateStatus(token, metaId, status) {
+  async updateStatus(token, metaId, status, level) {
+    // Payload leva SÓ status — nunca daily_budget (anúncio nem tem esse campo).
     await graphPost(`/${metaId}`, token, { status });
-    // Confirma relendo: o que vale é o effective_status que a Meta devolve.
-    return this.getObjectState(token, metaId);
+    // Confirma relendo no nível certo (anúncio sem campos de orçamento).
+    return this.getObjectState(token, metaId, level);
   },
 
   async updateDailyBudget(token, metaId, dailyBudgetCents) {
