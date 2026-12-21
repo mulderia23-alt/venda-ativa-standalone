@@ -175,6 +175,17 @@ check('hottok errado recusado 401', wBad.status === 401);
 const wGood = await hotmartCall(payloadPt('PURCHASE_APPROVED', 'HP-PT-2'), { 'x-hotmart-hottok': 'hottok-teste' });
 check('hottok certo aceito', wGood.status === 200 && wGood.json.ok === true);
 
+// Trim: token gravado com espaço/quebra (colado no painel) e header limpo,
+// e o inverso, têm que aceitar — 401 por espaço derrubaria venda real.
+await db.update(schema.webhooks).set({ token: '  hottok-teste\n' }).where(eq(schema.webhooks.id, hookPt.id));
+const wTrimDb = await hotmartCall(payloadPt('PURCHASE_APPROVED', 'HP-PT-3'), { 'x-hotmart-hottok': 'hottok-teste' });
+check('hottok com espaço no cadastro aceito (trim)', wTrimDb.status === 200 && wTrimDb.json.ok === true);
+const wTrimHeader = await hotmartCall(payloadPt('PURCHASE_APPROVED', 'HP-PT-4'), { 'x-hotmart-hottok': ' hottok-teste ' });
+check('hottok com espaço no header aceito (trim)', wTrimHeader.status === 200 && wTrimHeader.json.ok === true);
+const wPayloadTok = await hotmartCall({ ...payloadPt('PURCHASE_APPROVED', 'HP-PT-5'), hottok: 'hottok-teste' });
+check('hottok no payload aceito', wPayloadTok.status === 200 && wPayloadTok.json.ok === true);
+await db.update(schema.webhooks).set({ token: 'hottok-teste' }).where(eq(schema.webhooks.id, hookPt.id));
+
 // Teste marcado isDemo não polui métricas
 const testPayload = payloadPt('PURCHASE_APPROVED', 'TESTE-HOTMART-1');
 testPayload.data.buyer.email = 'teste@teste.venda-ativa';

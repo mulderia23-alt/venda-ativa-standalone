@@ -1597,7 +1597,7 @@ route('POST', '/webhooks', async (db, req, res) => {
     platform: String(b.platform),
     name: String(b.name),
     status: String(b.status ?? 'ativo'),
-    token: String(b.token ?? '')
+    token: String(b.token ?? '').trim()
   };
   const [row] = b.id
     ? await db.update(schema.webhooks).set(values).where(eq(schema.webhooks.id, Number(b.id))).returning()

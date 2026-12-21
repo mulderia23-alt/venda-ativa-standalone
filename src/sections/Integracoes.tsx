@@ -612,7 +612,7 @@ function WebhookForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   const [error, setError] = useState('');
   const save = async () => {
     try {
-      await api.saveWebhook({ platform, name, token });
+      await api.saveWebhook({ platform, name, token: token.trim() });
       onSaved();
     } catch (e) {
       setError((e as Error).message);
@@ -630,10 +630,14 @@ function WebhookForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
       </Field>
       <Field label="Nome"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <Field
-        label="Token para autenticação (opcional)"
-        hint="Se preenchido, o endpoint só aceita requisições com header Authorization igual a este valor. Use o MESMO valor cadastrado no campo 'Token para autenticação' da Wiapy."
+        label={platform === 'hotmart' ? 'Hottok da Hotmart (opcional)' : 'Token para autenticação (opcional)'}
+        hint={
+          platform === 'hotmart'
+            ? 'Cole aqui o hottok da conta Hotmart (Ferramentas > Webhook > Autenticação). O endpoint valida o header X-HOTMART-HOTTOK enviado pela Hotmart contra este valor — não é header Authorization. Sem hottok, aceita sem validar.'
+            : "Se preenchido, o endpoint só aceita requisições com header Authorization igual a este valor. Use o MESMO valor cadastrado no campo 'Token para autenticação' da Wiapy."
+        }
       >
-        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Deixe em branco para aceitar sem token" />
+        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={platform === 'hotmart' ? 'Deixe em branco para aceitar sem validar o hottok' : 'Deixe em branco para aceitar sem token'} />
       </Field>
       <p className="muted">
         A URL de recebimento aparece na lista após salvar: <span className="mono">https://&lt;seu-dominio&gt;/api/webhooks/{platform}</span>

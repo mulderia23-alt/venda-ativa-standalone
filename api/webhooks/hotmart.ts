@@ -37,19 +37,31 @@ export default async function handler(req: any, res: any): Promise<void> {
       .select()
       .from(schema.webhooks)
       .where(and(eq(schema.webhooks.platform, 'hotmart'), eq(schema.webhooks.status, 'ativo')));
-    const expectedToken =
-      hotmartWebhooks.find((w) => w.token)?.token || process.env.HOTMART_HOTTOK || '';
-    const hottok = String(
-      req.headers['x-hotmart-hottok'] || req.headers['X-HOTMART-HOTTOK'] || ''
+    // Aceita qualquer token cadastrado nos webhooks Hotmart ativos (PT e IT
+    // usam o mesmo hottok da conta) ou HOTMART_HOTTOK (env). Comparação com
+    // trim dos dois lados: valor colado no painel pode vir com espaço/quebra
+    // nas pontas e isso não pode derrubar venda real com 401.
+    const expectedTokens = new Set(
+      [...hotmartWebhooks.map((w) => w.token), process.env.HOTMART_HOTTOK || '']
+        .map((t) => String(t || '').trim())
+        .filter(Boolean)
     );
-    if (expectedToken && hottok !== expectedToken) {
-      send(res, 401, { ok: false, error: 'Hottok inválido.' });
-      return;
-    }
 
     let payload = req.body ?? {};
     if (typeof payload === 'string') {
       try { payload = JSON.parse(payload); } catch { payload = {}; }
+    }
+    // Hottok vem no header X-HOTMART-HOTTOK; algumas entregas/testes também
+    // trazem payload.hottok — aceitar os dois, sempre com trim.
+    const hottok = String(
+      req.headers['x-hotmart-hottok'] ||
+        req.headers['X-HOTMART-HOTTOK'] ||
+        (payload as Record<string, unknown>)?.hottok ||
+        ''
+    ).trim();
+    if (expectedTokens.size > 0 && !expectedTokens.has(hottok)) {
+      send(res, 401, { ok: false, error: 'Hottok inválido.' });
+      return;
     }
     const mapped = mapHotmartPayload(payload);
 
