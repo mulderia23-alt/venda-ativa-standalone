@@ -43,6 +43,10 @@ check('webhook Zuptos cadastrado', hooks.some((w: any) => w.platform === 'zuptos
 const cfg = await call('GET', '/api/pixel/config?pixelId=encaderna-na-hora');
 check('config pública Encaderna', cfg.json.config.metaPixelId === '30305695835694582' && cfg.json.config.icRuleText === 'app.zuptos.com.br/checkout/');
 
+// Padrão de UTM do Marcos: nome|id em campaign/medium/content
+check('template Meta nome|id', pixelLib.UTM_TEMPLATES.meta.template ===
+  'utm_source=FB&utm_campaign={{campaign.name}}|{{campaign.id}}&utm_medium={{adset.name}}|{{adset.id}}&utm_content={{ad.name}}|{{ad.id}}&utm_term={{placement}}');
+
 // Dinheiro tolerante
 check('money reais', moneyToCents(14) === 1400 && moneyToCents('27,00') === 2700 && moneyToCents('R$ 9,90') === 990);
 check('money centavos', moneyToCents(1400) === 1400 && moneyToCents(990, 'amount_cents') === 990);

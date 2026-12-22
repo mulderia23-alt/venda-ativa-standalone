@@ -18,7 +18,7 @@ export const UTM_TEMPLATES: Record<string, { label: string; template: string }> 
   meta: {
     label: 'Meta (Facebook/Instagram)',
     template:
-      'utm_source=FB&utm_medium={{adset.name}}&utm_campaign={{campaign.name}}|{{campaign.id}}&utm_content={{ad.name}}|{{ad.id}}&utm_term={{placement}}'
+      'utm_source=FB&utm_campaign={{campaign.name}}|{{campaign.id}}&utm_medium={{adset.name}}|{{adset.id}}&utm_content={{ad.name}}|{{ad.id}}&utm_term={{placement}}'
   },
   google: {
     label: 'Google Ads',
