@@ -410,6 +410,21 @@ export async function seedIfEmpty(db: DB): Promise<void> {
   if (!costsNow.some((c) => c.product === 'Encaderna na Hora')) {
     await db.insert(schema.productCosts).values({ product: 'Encaderna na Hora', costCents: 0 });
   }
+  // Conta do pixel Encaderna (BM2[AD1], ativa): nasce visível e ligada na
+  // chavinha para a venda da oferta não ficar fora do escopo do painel.
+  // Se já existir, o interruptor fica como o Marcos deixou.
+  const accountsNow = await db.select().from(schema.adAccounts);
+  if (!accountsNow.some((a) => a.platform === 'meta' && a.accountId === '2572490406530165')) {
+    await db.insert(schema.adAccounts).values({
+      platform: 'meta',
+      name: 'BM2[AD1]',
+      accountId: '2572490406530165',
+      status: 'conectada',
+      source: 'meta',
+      enabled: true,
+      metaStatus: 'Ativa'
+    });
+  }
   // Conta de acesso ao painel (uma única vez, só se não existir nenhum usuário).
   // A senha inicial vem SEMPRE da env DASHBOARD_PASSWORD em runtime — nunca há
   // senha fixa no código. Sem a env, o seed falha de forma visível nos logs e
