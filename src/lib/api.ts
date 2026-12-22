@@ -48,6 +48,7 @@ export interface Order {
   grossCents: number;
   netCents: number;
   isDemo: boolean;
+  platform?: string;
 }
 
 export interface PlatformRow {

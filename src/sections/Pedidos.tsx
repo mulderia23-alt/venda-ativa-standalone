@@ -102,22 +102,22 @@ export default function Pedidos({ from, to, refreshKey, onPeriod }: { from: stri
         ) : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>DATA</th><th>STATUS</th><th>PRODUTO</th><th className="num">FAT. BRUTO</th><th className="num">FAT. LÍQUIDO</th><th>TIPO</th><th>E-MAIL</th><th>UTM_SOURCE</th><th>UTM_MEDIUM</th><th>UTM_CAMPAIGN</th><th>UTM_CONTENT</th><th>UTM_TERM</th><th>SRC</th><th>SCK</th><th></th></tr></thead>
+              <thead><tr><th>DATA</th><th>STATUS</th><th>PRODUTO</th><th className="num">FAT. BRUTO</th><th className="num">FAT. LÍQUIDO</th><th>TIPO</th><th>PLATAFORMA</th><th>E-MAIL</th><th>UTM_SOURCE</th><th>UTM_MEDIUM</th><th>UTM_CAMPAIGN</th><th>UTM_CONTENT</th><th>UTM_TERM</th><th>SRC</th><th>SCK</th><th></th></tr></thead>
               <tbody>
                 {orders.map((o) => (
                   <tr key={o.id}>
                     <td>{fmtDateTime(o.date)}</td>
                     <td><Badge tone={o.status === 'aprovada' ? 'good' : o.status === 'pendente' ? 'warn' : 'bad'}>{STATUS_LABEL[o.status] ?? o.status}</Badge></td>
                     <td>{o.product}</td>
-                    <td className="num">{fmtBRL(o.grossCents)}</td><td className="num">{fmtBRL(o.netCents)}</td>
-                    <td>{PAYMENT_LABEL[o.paymentType] ?? o.paymentType}</td><td>{o.email || o.customerName || '—'}</td>
+                    <td className="num">{fmtBRL(o.grossCents)}<div className="muted">pago {fmtBRL(o.amountCents)} · gateway {fmtBRL(o.gatewayFeeCents)}</div></td><td className="num">{fmtBRL(o.netCents)}</td>
+                    <td>{PAYMENT_LABEL[o.paymentType] ?? o.paymentType}</td><td>{o.platform ?? '—'}</td><td>{o.email || o.customerName || '—'}</td>
                     <td>{o.utmSource || '—'}</td><td>{o.utmMedium || '—'}</td><td>{o.utmCampaign || '—'}</td>
                     <td>{o.utmContent || '—'}</td><td>{o.utmTerm || '—'}</td><td>{o.src || '—'}</td><td>{(o as unknown as {sck?:string}).sck || '—'}</td>
                     <td><Btn variant="ghost" onClick={() => remove(o)}>Excluir</Btn></td>
                   </tr>
                 ))}
               </tbody>
-              <tfoot><tr><td colSpan={3}><strong>Totais aprovadas ({totals.approvedCount} de {total} {total === 1 ? 'pedido' : 'pedidos'} no período)</strong>{totals.pendingCount > 0 && <span className="muted"> · pendentes: {fmtBRL(totals.pendingCents)}</span>}</td><td className="num"><strong>{fmtBRL(totals.grossCents)}</strong></td><td className="num"><strong>{fmtBRL(totals.netCents)}</strong></td><td colSpan={10}></td></tr></tfoot>
+              <tfoot><tr><td colSpan={3}><strong>Totais aprovadas ({totals.approvedCount} de {total} {total === 1 ? 'pedido' : 'pedidos'} no período)</strong>{totals.pendingCount > 0 && <span className="muted"> · pendentes: {fmtBRL(totals.pendingCents)}</span>}</td><td className="num"><strong>{fmtBRL(totals.grossCents)}</strong></td><td className="num"><strong>{fmtBRL(totals.netCents)}</strong></td><td colSpan={11}></td></tr></tfoot>
             </table>
           </div>
         )}

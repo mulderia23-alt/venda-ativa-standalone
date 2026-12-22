@@ -3,7 +3,7 @@
 // O webhook da Wiapy é uma função separada (api/webhooks/wiapy.ts) e é público.
 import { and, asc, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { getDb, seedIfEmpty, type DB } from './db/client.js';
-import { isRealEvent, isRealOrder, isTestOrder } from './lib/realData.js';
+import { dedupeEvents, isRealEvent, isRealOrder, isTestOrder } from './lib/realData.js';
 import * as schema from './db/schema.js';
 import { enrichOrder, summarize, campaignMetrics as calcCampaignMetrics, metaFunnel, hourDistribution } from './lib/metrics.js';
 import {
@@ -178,13 +178,36 @@ async function scopedRealEvents(
     .from(schema.pixelEvents)
     .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
     .orderBy(desc(schema.pixelEvents.occurredAt));
-  return rows.filter((e) => isRealEvent(e) && scope.orderInScope(e.utmCampaign, account));
+  const real = rows.filter((e) => isRealEvent(e) && scope.orderInScope(e.utmCampaign, account));
+  // Purchase só conta com pedido real aprovado correspondente: Purchase
+  // órfão (pedido de teste filtrado, apagado ou nunca registrado) não é
+  // venda — era o Purchase 4 × pedidos aprovados 3 de 22/12.
+  const approvedOrders = (await db.select().from(schema.orders)).filter(
+    (o) => o.status === 'aprovada' && isRealOrder(o)
+  );
+  const approvedKeys = new Set<string>();
+  for (const o of approvedOrders) {
+    if (o.externalId) approvedKeys.add(String(o.externalId));
+    approvedKeys.add(`order-${o.id}`);
+  }
+  const reconciled = real.filter(
+    (e) => e.eventName !== 'Purchase' || approvedKeys.has(String(e.externalId ?? ''))
+  );
+  return dedupeEvents(reconciled);
 }
 
 function publicOrder(o: typeof schema.orders.$inferSelect) {
   const { rawPayload, ...rest } = o as Record<string, unknown>;
-  void rawPayload;
-  return rest;
+  // Plataforma derivada da origem real do registro (sem coluna nova):
+  // payload Wiapy tem payment, Hotmart tem data/event, sem payload é
+  // cadastro manual/importação. Nunca inventa plataforma.
+  const raw = (rawPayload ?? {}) as Record<string, unknown>;
+  const platform = raw.payment
+    ? 'Wiapy'
+    : raw.data || raw.event
+      ? 'Hotmart'
+      : 'Manual/Importação';
+  return { ...rest, platform };
 }
 
 function publicPixel(p: typeof schema.pixels.$inferSelect) {
@@ -377,12 +400,14 @@ route('GET', '/summary', async (db, req, res) => {
   // mesmo com vendas reais. O funil do Resumo mostra os números como são.)
   const scopedEvents = metaScope
     ? await scopedRealEvents(db, from, to, scope, fAccount)
-    : (
-        await db
-          .select()
-          .from(schema.pixelEvents)
-          .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
-      ).filter((e) => isRealEvent(e));
+    : dedupeEvents(
+        (
+          await db
+            .select()
+            .from(schema.pixelEvents)
+            .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+        ).filter((e) => isRealEvent(e))
+      );
   const funnelEvents = scopedEvents.filter((e) => {
     if (fSource && (e.utmSource || e.src) !== fSource) return false;
     if (fPlatform) {
@@ -431,8 +456,11 @@ route('GET', '/summary', async (db, req, res) => {
   const pendingEnriched = enriched.filter((o) => o.status === 'pendente');
   const pendingCents = pendingEnriched.reduce((s, o) => s + o.grossCents, 0);
   const approvedEnriched = enriched.filter((o) => o.status === 'aprovada');
-  // Taxas = taxa do gateway + taxa da forma de pagamento, das aprovadas.
-  const feesCents = approvedEnriched.reduce((s, o) => s + o.gatewayFeeCents + o.methodFeeCents, 0);
+  // Taxas = taxa da forma de pagamento das aprovadas. A taxa do gateway
+  // já saiu do Fat Bruto (grossCents = venda − gateway − coprodutor);
+  // somar o gateway aqui de novo fazia Bruto − Taxas ≠ Líquido (22/12:
+  // bruto R$ 74,16, taxas exibidas R$ 8,79, líquido R$ 67,76).
+  const feesCents = approvedEnriched.reduce((s, o) => s + o.methodFeeCents, 0);
   // Imposto Meta Ads: sem fonte na Meta para isso — R$ 0, nunca inventado.
   const metaAdsTaxCents = 0;
   const totalOrders = orderRows.length;
@@ -570,7 +598,8 @@ route('GET', '/orders', async (db, req, res) => {
       grossCents: approvedAll.reduce((sum, o) => sum + o.grossCents, 0),
       netCents: approvedAll.reduce((sum, o) => sum + o.netCents, 0),
       pendingCount: pendingAll.length,
-      pendingCents: pendingAll.reduce((sum, o) => sum + o.amountCents, 0)
+      // Mesmo critério do Resumo: pendente pelo bruto (pago − gateway).
+      pendingCents: pendingAll.reduce((sum, o) => sum + o.amountCents - o.gatewayFeeCents - o.partnerFeeCents, 0)
     }
   });
 });
@@ -620,7 +649,13 @@ route('POST', '/orders', async (db, req, res) => {
 });
 
 route('DELETE', '/orders/:id', async (db, _req, res, params) => {
+  const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, Number(params.id))).limit(1);
   await db.delete(schema.orders).where(eq(schema.orders.id, Number(params.id)));
+  // Purchase do pedido excluído sai junto — senão vira órfão contando no funil.
+  const key = order?.externalId || `order-${params.id}`;
+  await db.delete(schema.pixelEvents).where(
+    and(eq(schema.pixelEvents.eventName, 'Purchase'), eq(schema.pixelEvents.externalId, key))
+  );
   return sendJson(res, 200, { ok: true });
 });
 
@@ -725,7 +760,7 @@ async function recordPurchase(
     .values({
       eventName: 'Purchase',
       externalId,
-      occurredAt: new Date(),
+      occurredAt: order?.date ?? new Date(),
       status,
       detail,
       pixelRefId: pixelRefId ?? null,
@@ -744,7 +779,9 @@ async function recordPurchase(
     })
     .onConflictDoUpdate({
       target: [schema.pixelEvents.eventName, schema.pixelEvents.externalId],
-      set: { status, detail, pixelRefId: pixelRefId ?? null }
+      set: { status, detail, pixelRefId: pixelRefId ?? null, occurredAt: order?.date ?? new Date(),
+        utmSource: order?.utmSource ?? '', utmMedium: order?.utmMedium ?? '',
+        utmCampaign: order?.utmCampaign ?? '', utmContent: order?.utmContent ?? '', utmTerm: order?.utmTerm ?? '' }
     });
 }
 
@@ -810,7 +847,8 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
         email: order.email || undefined,
         phone: order.customerPhone || undefined,
         countryIso:
-          (order.rawPayload as { countryIso?: string } | null)?.countryIso ||
+          (order.rawPayload as { countryIso?: string; _vendaAtiva?: { countryIso?: string } } | null)?.countryIso ||
+          (order.rawPayload as { _vendaAtiva?: { countryIso?: string } } | null)?._vendaAtiva?.countryIso ||
           (/portugal|-pt\b|modelos/i.test(`${order.product} ${order.utmCampaign}`)
             ? 'PT'
             : /italia|itália|-it\b|stelle|modelli/i.test(`${order.product} ${order.utmCampaign}`)
@@ -889,12 +927,14 @@ route('GET', '/platform', async (db, req, res) => {
   // aba Meta soma o IC do funil no mesmo período, sem teste/demo.
   const scopedEvents = scope
     ? await scopedRealEvents(db, from, to, scope)
-    : (
-        await db
-          .select()
-          .from(schema.pixelEvents)
-          .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
-      ).filter((e) => isRealEvent(e));
+    : dedupeEvents(
+        (
+          await db
+            .select()
+            .from(schema.pixelEvents)
+            .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+        ).filter((e) => isRealEvent(e))
+      );
   // Fora da Meta, IC é o lançado na linha (manual): evento do pixel é
   // tráfego Meta e somar os dois duplicava a aba TikTok/Kwai.
   const icEvents = platform === 'meta' ? scopedEvents.filter((e) => e.eventName === 'InitiateCheckout') : [];
@@ -2749,9 +2789,14 @@ route('GET', '/events', async (db, req, res) => {
       and(gte(schema.webhookEvents.receivedAt, from), lte(schema.webhookEvents.receivedAt, to))
     )
     .orderBy(desc(schema.webhookEvents.receivedAt));
-  const webhookReal = webhookAll.filter(
-    (w) => !/teste|test/i.test(w.eventLabel) && !/teste|test/i.test(JSON.stringify(w.rawPayload ?? ''))
-  );
+  const webhookReal = webhookAll.filter((w) => {
+    const raw = JSON.stringify(w.rawPayload ?? '');
+    return (
+      !/teste|test/i.test(w.eventLabel) &&
+      !/teste|test/i.test(raw) &&
+      !/demo@exemplo\.com|cliente@exemplo\.com|joao\.silva@exemplo\.com|produto de teste/i.test(raw)
+    );
+  });
   return sendJson(res, 200, {
     ok: true,
     funnel,

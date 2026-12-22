@@ -9,7 +9,7 @@ process.env.DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || 'teste-local'
 const { getDb, cleanupTestData } = await import('../server/db/client.js');
 const schema = await import('../server/db/schema.js');
 const { handleDashboardApi } = await import('../server/routes.js');
-const { isTestOrder, isTestEvent, isBotUserAgent } = await import('../server/lib/realData.js');
+const { isTestOrder, isTestEvent, isBotUserAgent, dedupeEvents, isRealEvent, nextOrderStatus } = await import('../server/lib/realData.js');
 const { sendPurchaseToMeta, validFbc, validFbp, phoneForHash } = await import('../server/lib/capi.js');
 const collect = (await import('../api/events/collect.js')).default;
 const wiapy = (await import('../api/webhooks/wiapy.js')).default;
@@ -51,6 +51,8 @@ check('venda real não é teste', !isTestOrder({ email: 'cliente@gmail.com', pro
 check('evento utm_source=teste é teste', isTestEvent({ utmSource: 'teste', url: 'https://x.pt/?utm_source=teste' }));
 check('evento real não é teste', !isTestEvent({ utmSource: 'ig', url: 'https://x.it/' }));
 check('robô/preview detectado', isBotUserAgent('facebookexternalhit/1.1') && isBotUserAgent('Mozilla HeadlessChrome'));
+check('status nunca regride: aprovada→pendente fica aprovada', nextOrderStatus('aprovada', 'pendente') === 'aprovada');
+check('status avança: pendente→aprovada, aprovada→reembolsada', nextOrderStatus('pendente', 'aprovada') === 'aprovada' && nextOrderStatus('aprovada', 'reembolsada') === 'reembolsada');
 check('navegador real não é robô', !isBotUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari'));
 
 // ---------------------------------------------------------- CAPI
@@ -181,6 +183,31 @@ check('vendas coexistem: Resumo = Meta linhas = Pedidos',
 check('Pedidos bruto aprovadas = 7416', ped.json.orders.filter((o: any) => o.status === 'aprovada').reduce((s: number, o: any) => s + o.grossCents, 0) === 7416);
 check('pendentes zeradas (fake pendente fora)', sum.json?.pendingCents === 0 && sum.json?.summary?.salesPending === 0);
 check('gasto só da conta real (demo fora)', sum.json?.summary?.spendCents === 380, `spend=${sum.json?.summary?.spendCents}`);
+
+// Histórico inflado: duplicata 30min, robô antigo e Purchase órfão fora
+{
+  const t0 = new Date(now.getTime() - 10 * 60 * 1000);
+  const dup = dedupeEvents([
+    { eventName: 'InitiateCheckout', occurredAt: t0, visitorId: 'v1', eventId: 'a', pixelRefId: 1 },
+    { eventName: 'InitiateCheckout', occurredAt: new Date(t0.getTime() + 5 * 60 * 1000), visitorId: 'v1', eventId: 'b', pixelRefId: 1 },
+    { eventName: 'InitiateCheckout', occurredAt: new Date(t0.getTime() + 40 * 60 * 1000), visitorId: 'v1', eventId: 'c', pixelRefId: 1 },
+    { eventName: 'InitiateCheckout', occurredAt: t0, visitorId: 'v2', eventId: 'a', pixelRefId: 1 }
+  ] as any);
+  check('dedup leitura: mesmo visitante 30min conta 1x, depois conta de novo, eventId repetido fora', dup.length === 2, `n=${dup.length}`);
+  check('robô histórico não é evento real na leitura', !isRealEvent({ utmSource: 'ig', userAgent: 'facebookexternalhit/1.1' }));
+  for (const evRow of [
+    { eventName: 'InitiateCheckout', occurredAt: t0, status: 'ok', detail: 'pagina de vendas', url: 'https://loja.pt/', utmCampaign: 'Kit PT', utmContent: 'IMG3', visitorId: 'hist-1', eventId: 'hist-a' },
+    { eventName: 'InitiateCheckout', occurredAt: new Date(t0.getTime() + 3 * 60 * 1000), status: 'ok', detail: 'pagina de vendas', url: 'https://loja.pt/', utmCampaign: 'Kit PT', utmContent: 'IMG3', visitorId: 'hist-1', eventId: 'hist-b' },
+    { eventName: 'InitiateCheckout', occurredAt: t0, status: 'ok', detail: 'pagina de vendas', url: 'https://loja.pt/', utmCampaign: 'Kit PT', visitorId: 'bot-hist', userAgent: 'facebookexternalhit/1.1' },
+    { eventName: 'Purchase', occurredAt: now, status: 'ok', detail: 'Conversions API', externalId: 'pagamento-sem-pedido', utmCampaign: 'Kit PT' }
+  ] as any[]) {
+    await db.insert(schema.pixelEvents).values(evRow);
+  }
+  const sumHist = await call('GET', `/api/summary?from=${today}&to=${today}`, undefined, cookie);
+  check('IC histórico: duplicata+robô fora, IC real do visitante entra 1x (2→3)',
+    sumHist.json?.funnel?.initiateCheckout === 3, JSON.stringify(sumHist.json?.funnel));
+  check('Purchase órfão sem pedido aprovado não conta', sumHist.json?.funnel?.purchase === 0, JSON.stringify(sumHist.json?.funnel));
+}
 
 // Webhook Wiapy de teste não registra
 {

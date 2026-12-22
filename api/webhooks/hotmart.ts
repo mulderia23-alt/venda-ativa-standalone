@@ -12,7 +12,7 @@
 // Atribuição: utm_* não volta da Hotmart; volta origin {src,sck,xcod} com
 // xcod = visitorId do pixel da página — as UTMs completas são recuperadas
 // do evento de página (InitiateCheckout/PageView) daquele visitante.
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { mapHotmartPayload } from '../../server/lib/hotmart.js';
@@ -206,7 +206,12 @@ export default async function handler(req: any, res: any): Promise<void> {
       .onConflictDoUpdate({
         target: schema.orders.externalId,
         set: {
-          status: o.status,
+          // Trava de transição: reenvio atrasado não regride o status
+          // (pendente < aprovada < reembolsada/chargeback).
+          status: sql`case
+            when ${schema.orders.status} in ('reembolsada','chargeback') then ${schema.orders.status}
+            when ${schema.orders.status} = 'aprovada' and ${o.status} = 'pendente' then 'aprovada'
+            else ${o.status} end`,
           amountCents: amountBrlCents,
           gatewayFeeCents,
           email: o.email,

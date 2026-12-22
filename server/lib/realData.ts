@@ -24,6 +24,7 @@ export interface TestEventLike {
   url?: string | null;
   detail?: string | null;
   externalId?: string | null;
+  userAgent?: string | null;
 }
 
 // E-mails/externalIds dos testes que já sujaram o painel (22/12: Wiapy
@@ -76,7 +77,61 @@ export function isTestEvent(event: TestEventLike): boolean {
 }
 
 export function isRealEvent(event: TestEventLike): boolean {
-  return !isTestEvent(event);
+  if (isTestEvent(event)) return false;
+  // Robô/preview gravado antes do filtro na coleta (22/12) também não é
+  // visita nem IC de comprador — a leitura aplica a mesma regra.
+  if (isBotUserAgent(event.userAgent)) return false;
+  return true;
+}
+
+export interface DedupeEventLike {
+  eventName: string;
+  occurredAt: Date | string;
+  visitorId?: string | null;
+  eventId?: string | null;
+  pixelRefId?: number | null;
+  ip?: string | null;
+  userAgent?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
+  url?: string | null;
+}
+
+// Mesma regra da coleta (api/events/collect.ts): mesmo visitante + mesmo
+// evento + mesmo pixel dentro de 30 min conta UMA vez. Aplicada também na
+// leitura para o histórico gravado antes do dedup não inflar IC/visitas.
+// Sem identidade (visitorId e IP+UA vazios) não dá para provar duplicata:
+// o evento fica, exceto eventId idêntico repetido.
+export function dedupeEvents<T extends DedupeEventLike>(events: T[]): T[] {
+  const sorted = [...events].sort(
+    (a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime()
+  );
+  const lastKept = new Map<string, number>();
+  const seenEventIds = new Set<string>();
+  const out: T[] = [];
+  for (const e of sorted) {
+    const eventId = String(e.eventId ?? '').trim();
+    if (eventId && e.eventName !== 'Purchase') {
+      if (seenEventIds.has(eventId)) continue;
+      seenEventIds.add(eventId);
+    }
+    const visitor = String(e.visitorId ?? '').trim();
+    const ipUa =
+      e.ip && e.userAgent ? `${e.ip}|${e.userAgent}` : '';
+    const identity = visitor || ipUa;
+    if (identity && e.eventName !== 'Purchase') {
+      const key = `${identity}|${e.eventName}|${e.pixelRefId ?? ''}`;
+      const t = new Date(e.occurredAt).getTime();
+      const last = lastKept.get(key);
+      if (last != null && t - last < 30 * 60 * 1000) continue;
+      lastKept.set(key, t);
+    }
+    out.push(e);
+  }
+  // Volta para a ordem de exibição (mais recente primeiro).
+  return out.sort(
+    (a, b) => new Date(b.occurredAt).getTime() - new Date(a.occurredAt).getTime()
+  );
 }
 
 // Bots/crawlers/previews conhecidos não são visita nem IC de comprador.
@@ -93,4 +148,19 @@ const BOT_UA_START = /^whatsapp\//i;
 export function isBotUserAgent(userAgent?: string | null): boolean {
   const ua = String(userAgent ?? '');
   return BOT_UA_START.test(ua.trim()) || BOT_UA.test(ua);
+}
+
+// Trava de transição de status do pedido: evento atrasado/reenvio nunca
+// regride venda aprovada para pendente, nem desfaz reembolso/chargeback.
+// pendente < aprovada < reembolsada/chargeback (terminais).
+const STATUS_RANK: Record<string, number> = {
+  pendente: 0,
+  aprovada: 1,
+  reembolsada: 2,
+  chargeback: 2
+};
+export function nextOrderStatus(current: string, incoming: string): string {
+  const cur = STATUS_RANK[current] ?? 0;
+  const inc = STATUS_RANK[incoming] ?? 0;
+  return inc >= cur ? incoming : current;
 }

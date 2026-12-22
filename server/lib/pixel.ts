@@ -5,7 +5,7 @@
 // coletor /api/events/collect e aparecem em Eventos/Resumo.
 // O token da Conversions API NUNCA vai para a página: fica só no servidor.
 
-export const PIXEL_SCRIPT_VERSION = 'v2';
+export const PIXEL_SCRIPT_VERSION = 'v3';
 
 export const UTM_KEYS = [
   'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
@@ -185,6 +185,9 @@ export function pixelRemoteScript(origin: string): string {
   return `(function(){'use strict';${CORE_JS}
 var ORIGIN=${JSON.stringify(origin)};
 var publicId=window.vaPixelId||'';
+window.__vaPixelLoaded=window.__vaPixelLoaded||{};
+if(publicId&&window.__vaPixelLoaded[publicId])return;
+if(publicId)window.__vaPixelLoaded[publicId]=1;
 var dashboardId=window.vaDashboardId||1;
 var params=vaCapture();
 var visitorId=vaVisitorId();
@@ -232,7 +235,16 @@ function onClick(e){
   var href=el.href||el.getAttribute&&el.getAttribute('href')||'';
   var text=(el.innerText||el.textContent||'').trim();
   vaRewriteCheckout(params,cfg.checkoutDomains);
-  if(cfg.initiateCheckoutEnabled&&matchRule(href,text)){send('InitiateCheckout',{href:href});return;}
+  if(cfg.initiateCheckoutEnabled&&matchRule(href,text)){
+    var rawHref=el.getAttribute&&el.getAttribute('href')||'';
+    if(rawHref.charAt(0)==='#')return;
+    try{
+      var icKey='va_ic_'+publicId+'_'+location.pathname;
+      if(sessionStorage.getItem(icKey))return;
+      sessionStorage.setItem(icKey,'1');
+    }catch(err){}
+    send('InitiateCheckout',{href:href});return;
+  }
   if(cfg.addToCartEnabled&&/carrinho|adicionar|add to cart/i.test(text)){send('AddToCart',{href:href});return;}
   if(cfg.leadEnabled&&/whatsapp|wa\\.me|api\\.whatsapp/i.test(href)){send('Lead',{href:href});}
 }

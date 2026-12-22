@@ -6,7 +6,7 @@
 // WIAPY_WEBHOOK_TOKEN (env). Se nenhum token estiver configurado, aceita sem validar.
 // Responde 200 rápido; grava o pedido (deduplicado por payment.id), registra o
 // evento bruto e, em venda aprovada, envia o Purchase à Meta Conversions API.
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { mapWiapyPayload } from '../../server/lib/wiapy.js';
@@ -108,7 +108,12 @@ export default async function handler(req: any, res: any): Promise<void> {
       .onConflictDoUpdate({
         target: schema.orders.externalId,
         set: {
-          status: o.status,
+          // Trava de transição: reenvio atrasado não regride o status
+          // (pendente < aprovada < reembolsada/chargeback).
+          status: sql`case
+            when ${schema.orders.status} in ('reembolsada','chargeback') then ${schema.orders.status}
+            when ${schema.orders.status} = 'aprovada' and ${o.status} = 'pendente' then 'aprovada'
+            else ${o.status} end`,
           amountCents: o.amountCents,
           gatewayFeeCents: o.gatewayFeeCents,
           email: o.email,

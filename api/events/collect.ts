@@ -57,7 +57,9 @@ export default async function handler(req: any, res: any): Promise<void> {
     const publicId = str(body.pixelId, 120);
     const pixels = await db.select().from(schema.pixels);
     const pixel = pixels.find((p) => p.publicId === publicId || String(p.id) === publicId) ?? null;
-    if (publicId && !pixel) {
+    // Sem pixel identificado não grava: coletor público aceitando evento
+    // órfão era caminho para IC sem clique humano nenhum (22/12).
+    if (!publicId || !pixel) {
       sendJson(res, 404, { ok: false, error: 'Pixel não encontrado.' });
       return;
     }

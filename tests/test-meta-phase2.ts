@@ -108,14 +108,15 @@ await db.insert(schema.orders).values([
 // Eventos do pixel: 100 PageView, 80 ViewContent, 22 IC (17 galinheiro +
 // 5 salmos, fonte única do IC na Meta), 4 Purchase, 0 AddToCart.
 // (A página não tem carrinho — o funil NÃO pode zerar IC/Purchase por isso.)
-async function addEvents(name: string, n: number, utmCampaign = '') {
+async function addEvents(name: string, n: number, utmCampaign = '', externalIds: string[] = []) {
   for (let i = 0; i < n; i++) {
     await db.insert(schema.pixelEvents).values({
       eventName: name,
       occurredAt: new Date('2026-12-07T12:00:00-03:00'),
       status: 'ok',
       detail: 'teste fase 2',
-      utmCampaign
+      utmCampaign,
+      externalId: externalIds[i] ?? null
     });
   }
 }
@@ -123,7 +124,8 @@ await addEvents('PageView', 100);
 await addEvents('ViewContent', 80);
 await addEvents('InitiateCheckout', 17, 'galinheiro');
 await addEvents('InitiateCheckout', 5, 'salmos');
-await addEvents('Purchase', 4);
+await addEvents('Purchase', 3, 'galinheiro', ['pay-g1', 'pay-g2', 'pay-g3']);
+await addEvents('Purchase', 1, 'salmos', ['pay-s1']);
 
 // ---------------------------------------------------------- unidade
 check('cpvCents: 17000/100 = 170; sem PageView = null', metrics.cpvCents(17000, 100) === 170 && metrics.cpvCents(100, 0) === null);
@@ -204,9 +206,11 @@ check(
 );
 check('vendas pendentes: 1 pedido × R$ 26,60 = 2660', sum.json?.pendingCents === 2660, `pending=${sum.json?.pendingCents}`);
 check(
-  'taxas: 6 aprovadas × (40 gateway + 40 método) = 480',
-  sum.json?.feesCents === 480,
-  `fees=${sum.json?.feesCents}`
+  'taxas: 6 aprovadas × 40 método = 240 (gateway já saiu do bruto; bruto−líquido fecha)',
+  sum.json?.feesCents === 240 &&
+    sum.json?.summary?.grossCents - sum.json?.summary?.netCents - sum.json?.feesCents ===
+      sum.json?.productCostsCents + 960, // resto = impostos + custo de produto da fixture
+  `fees=${sum.json?.feesCents} bruto=${sum.json?.summary?.grossCents} liquido=${sum.json?.summary?.netCents}`
 );
 check('imposto Meta Ads: 0 (nunca inventado)', sum.json?.metaAdsTaxCents === 0);
 const byHour = sum.json?.salesByHour ?? [];

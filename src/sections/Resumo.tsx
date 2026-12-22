@@ -146,7 +146,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} ${s.salesChargeback === 1 ? 'pedido' : 'pedidos'} · ${fmtPct(data.chargebackPct)}`} />,
       despesas: <Stat label="Despesas adicionais" value={fmtBRL(s.expensesCents)} />,
       reembolso: <Stat label="Reembolso" value={fmtPct(data.refundPct)} />,
-      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Gateway + forma de pagamento das aprovadas." />,
+      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Forma de pagamento das aprovadas. A taxa do gateway já está descontada do Faturamento Bruto." />,
       imposto: <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00, nunca inventado." />,
       vendas: <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total`} />,
       cpa: <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="CPA = Gastos / Vendas aprovadas." />,

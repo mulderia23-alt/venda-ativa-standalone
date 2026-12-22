@@ -83,8 +83,8 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
   if (!input.accessToken) {
     return { sent: false, reason: 'sem token da Conversions API (META_CAPI_TOKEN não configurado)' };
   }
-  if (!input.pixelId) {
-    return { sent: false, reason: 'pixel sem ID configurado' };
+  if (!input.pixelId || !/^\d+$/.test(String(input.pixelId).trim())) {
+    return { sent: false, reason: 'pixel sem ID numérico da Meta configurado' };
   }
   const userData: Record<string, unknown> = {};
   const email = String(input.email ?? '').trim().toLowerCase();
@@ -111,9 +111,9 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
   const customData: Record<string, unknown> = {};
   if (input.valueBrl != null && Number.isFinite(input.valueBrl) && input.valueBrl > 0) {
     customData.value = Math.round(input.valueBrl * 100) / 100;
-    customData.currency = input.currency || 'BRL';
+    customData.currency = /^[A-Za-z]{3}$/.test(input.currency || '') ? (input.currency as string).toUpperCase() : 'BRL';
   }
-  if (input.contentName) customData.content_name = input.contentName;
+  if (input.contentName && customData.value != null) customData.content_name = input.contentName;
   // content_type/num_items só acompanham valor: custom_data parcial sem
   // value/currency não está provado que a Meta aceita (400 recorrente).
   if (customData.value != null) {
@@ -125,7 +125,9 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
     event_name: eventName,
     event_time: Math.floor(Date.now() / 1000),
     event_id: input.eventId,
-    action_source: 'website',
+    // Sem URL da página (Purchase de webhook) não inventa event_source_url:
+    // action_source system_generated é o que a Meta aceita nesse caso.
+    action_source: input.eventSourceUrl ? 'website' : 'system_generated',
     user_data: userData
   };
   if (input.eventSourceUrl && /^https?:\/\//i.test(input.eventSourceUrl)) {
