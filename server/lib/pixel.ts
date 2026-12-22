@@ -148,10 +148,11 @@ function vaRewriteCheckout(params,domains){
       var fbc=vaCookie('_fbc'),fbp=vaCookie('_fbp');
       if(fbc)u.searchParams.set('fbc',fbc);
       if(fbp)u.searchParams.set('fbp',fbp);
-      // Hotmart não devolve utm_* no webhook: volta origin {src,sck,xcod}.
-      // xcod = visitorId (recupera as UTMs completas no painel) e
-      // sck = id do anúncio (utm_content "nome|id", até 30 caracteres).
-      if(u.hostname==='pay.hotmart.com'||u.hostname.endsWith('.hotmart.com')){
+      // Hotmart/Zuptos podem não devolver utm_* no webhook: xcod =
+      // visitorId (recupera as UTMs completas no painel pelo evento de
+      // página) e sck = id do anúncio (utm_content "nome|id", até 30
+      // caracteres). As UTMs completas também vão na URL do checkout.
+      if(u.hostname==='pay.hotmart.com'||u.hostname.endsWith('.hotmart.com')||u.hostname==='app.zuptos.com.br'||u.hostname.endsWith('.zuptos.com.br')){
         if(!params.xcod)u.searchParams.set('xcod',vaVisitorId());
         if(!params.sck&&params.utm_content){
           var parts=String(params.utm_content).split('|');
@@ -208,9 +209,13 @@ function send(name,extra){
   }catch(e){}
   if(window.fbq){try{
     var custom={};
-    if(cfg&&cfg.valueCents>0&&(name==='ViewContent'||name==='InitiateCheckout'||name==='AddToCart')){
-      custom.value=cfg.valueCents/100;custom.currency=cfg.currency||'BRL';
-      if(cfg.contentName)custom.content_name=cfg.contentName;
+    // Valor por botão (data-va-value em centavos + data-va-content): página
+    // com dois planos (ex.: Encaderna Básico 14 / Premium 27) manda o valor
+    // certo no InitiateCheckout de cada botão.
+    var cents=(extra&&extra.valueCents>0)?extra.valueCents:(cfg?cfg.valueCents:0);
+    if(cfg&&cents>0&&(name==='ViewContent'||name==='InitiateCheckout'||name==='AddToCart')){
+      custom.value=cents/100;custom.currency=cfg.currency||'BRL';
+      custom.content_name=(extra&&extra.contentName)||cfg.contentName||undefined;
       custom.content_type='product';
       if(name==='InitiateCheckout')custom.num_items=1;
     }
@@ -243,7 +248,9 @@ function onClick(e){
       if(sessionStorage.getItem(icKey))return;
       sessionStorage.setItem(icKey,'1');
     }catch(err){}
-    send('InitiateCheckout',{href:href});return;
+    var vaValue=parseInt(el.getAttribute&&el.getAttribute('data-va-value')||'',10);
+    var vaContent=el.getAttribute&&el.getAttribute('data-va-content')||'';
+    send('InitiateCheckout',{href:href,valueCents:vaValue>0?vaValue:undefined,contentName:vaContent||undefined});return;
   }
   if(cfg.addToCartEnabled&&/carrinho|adicionar|add to cart/i.test(text)){send('AddToCart',{href:href});return;}
   if(cfg.leadEnabled&&/whatsapp|wa\\.me|api\\.whatsapp/i.test(href)){send('Lead',{href:href});}

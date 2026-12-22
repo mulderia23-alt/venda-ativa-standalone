@@ -5,7 +5,8 @@ import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, Tabs, useConfi
 
 const PLATFORMS = [
   { value: 'wiapy', label: 'Wiapy' },
-  { value: 'hotmart', label: 'Hotmart' }
+  { value: 'hotmart', label: 'Hotmart' },
+  { value: 'zuptos', label: 'Zuptos' }
 ];
 
 
@@ -615,7 +616,9 @@ function WebhookForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
         hint={
           platform === 'hotmart'
             ? 'Cole aqui o hottok da conta Hotmart (Ferramentas > Webhook > Autenticação). O endpoint valida o header X-HOTMART-HOTTOK enviado pela Hotmart contra este valor — não é header Authorization. Sem hottok, aceita sem validar.'
-            : "Se preenchido, o endpoint só aceita requisições com header Authorization igual a este valor. Use o MESMO valor cadastrado no campo 'Token para autenticação' da Wiapy."
+            : platform === 'zuptos'
+              ? 'A Zuptos não pede token: deixe em branco. Na Zuptos, cadastre em Integrações > Webhooks a URL de recebimento abaixo, selecione os produtos e os status Pagas, Reembolsadas e Chargeback.'
+              : "Se preenchido, o endpoint só aceita requisições com header Authorization igual a este valor. Use o MESMO valor cadastrado no campo 'Token para autenticação' da Wiapy."
         }
       >
         <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={platform === 'hotmart' ? 'Deixe em branco para aceitar sem validar o hottok' : 'Deixe em branco para aceitar sem token'} />

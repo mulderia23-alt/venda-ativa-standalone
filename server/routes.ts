@@ -1852,8 +1852,8 @@ route('DELETE', '/ad-accounts/:id', async (db, _req, res, params) => {
 route('POST', '/webhooks', async (db, req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
   if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
-  if (!['wiapy', 'hotmart'].includes(String(b.platform))) {
-    return sendError(res, 400, 'Plataforma sem recebimento no painel: use Wiapy ou Hotmart.');
+  if (!['wiapy', 'hotmart', 'zuptos'].includes(String(b.platform))) {
+    return sendError(res, 400, 'Plataforma sem recebimento no painel: use Wiapy, Hotmart ou Zuptos.');
   }
   const values = {
     platform: String(b.platform),

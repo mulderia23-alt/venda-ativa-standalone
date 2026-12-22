@@ -21,7 +21,8 @@
     "test:pixel": "tsx tests/test-pixel.ts",
     "test:hierarchy": "tsx tests/test-hierarchy.ts",
     "test:hotmart": "tsx tests/test-hotmart.ts",
-    "test:real": "tsx tests/test-real-data.ts"
+    "test:real": "tsx tests/test-real-data.ts",
+    "test:zuptos": "tsx tests/test-zuptos.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",

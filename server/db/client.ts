@@ -368,6 +368,48 @@ export async function seedIfEmpty(db: DB): Promise<void> {
       token: ''
     });
   }
+  // Encaderna na Hora (ordem do Marcos 22/12): pixel Meta próprio
+  // (30305695835694582, conta BM2[AD1]) ligado à página
+  // encaderna-nahora-2027.vercel.app e webhook Zuptos dos checkouts
+  // Básico R$ 14 / Premium R$ 27 + bumps R$ 9,90. Idempotente por
+  // publicId/nome; token CAPI fica vazio até o Marcos gerar no Events
+  // Manager e colar no pixel (nunca inventado). O produto do pixel é o
+  // nome exato na Zuptos: é por ele que a venda casa no maybeSendPurchase
+  // (bump chega como "Encaderna na Hora (order-bump: …)" e casa pelo prefixo).
+  const pixelsNow = await db.select().from(schema.pixels);
+  if (!pixelsNow.some((p) => p.publicId === 'encaderna-na-hora')) {
+    await db.insert(schema.pixels).values({
+      platform: 'meta',
+      name: 'Encaderna na Hora',
+      publicId: 'encaderna-na-hora',
+      enabled: true,
+      pixelId: '30305695835694582',
+      initiateCheckoutEnabled: true,
+      icRuleType: 'contem',
+      icRuleText: 'app.zuptos.com.br/checkout/',
+      purchaseTrigger: 'aprovadas',
+      valueMode: 'total',
+      product: 'Encaderna na Hora',
+      checkoutDomains: 'app.zuptos.com.br',
+      valueCents: 1400,
+      currency: 'BRL',
+      contentName: 'Encaderna na Hora',
+      accessToken: ''
+    });
+  }
+  const webhooksNow = await db.select().from(schema.webhooks);
+  if (!webhooksNow.some((w) => w.platform === 'zuptos')) {
+    await db.insert(schema.webhooks).values({
+      platform: 'zuptos',
+      name: 'Zuptos — Encaderna na Hora',
+      status: 'ativo',
+      token: ''
+    });
+  }
+  const costsNow = await db.select().from(schema.productCosts);
+  if (!costsNow.some((c) => c.product === 'Encaderna na Hora')) {
+    await db.insert(schema.productCosts).values({ product: 'Encaderna na Hora', costCents: 0 });
+  }
   // Conta de acesso ao painel (uma única vez, só se não existir nenhum usuário).
   // A senha inicial vem SEMPRE da env DASHBOARD_PASSWORD em runtime — nunca há
   // senha fixa no código. Sem a env, o seed falha de forma visível nos logs e

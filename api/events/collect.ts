@@ -154,13 +154,20 @@ export default async function handler(req: any, res: any): Promise<void> {
           ip: pixel.ipMode === 'nao_enviar' ? undefined : ip || undefined,
           userAgent: userAgent || undefined,
           eventSourceUrl: url || undefined,
-          valueBrl:
-            pixel.valueCents > 0 &&
-            (event === 'ViewContent' || event === 'InitiateCheckout' || event === 'AddToCart')
-              ? pixel.valueCents / 100
-              : undefined,
+          valueBrl: (() => {
+            // Valor por botão (data-va-value) vence o valor padrão do pixel:
+            // InitiateCheckout do Premium vale 27, não os 14 do Básico.
+            const cents =
+              typeof body.valueCents === 'number' && body.valueCents > 0
+                ? body.valueCents
+                : pixel.valueCents;
+            return cents > 0 &&
+              (event === 'ViewContent' || event === 'InitiateCheckout' || event === 'AddToCart')
+              ? cents / 100
+              : undefined;
+          })(),
           currency: pixel.currency || 'BRL',
-          contentName: pixel.contentName || undefined,
+          contentName: str(body.contentName, 120) || pixel.contentName || undefined,
           numItems: event === 'InitiateCheckout' ? 1 : undefined
         });
         detail = result.sent ? `Conversions API · ${url}` : `CAPI: ${result.reason} · ${url}`;
