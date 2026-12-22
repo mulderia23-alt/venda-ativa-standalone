@@ -206,11 +206,13 @@ check(
 );
 check('vendas pendentes: 1 pedido × R$ 26,60 = 2660', sum.json?.pendingCents === 2660, `pending=${sum.json?.pendingCents}`);
 check(
-  'taxas: 6 aprovadas × 40 método = 240 (gateway já saiu do bruto; bruto−líquido fecha)',
-  sum.json?.feesCents === 240 &&
-    sum.json?.summary?.grossCents - sum.json?.summary?.netCents - sum.json?.feesCents ===
-      sum.json?.productCostsCents + 960, // resto = impostos + custo de produto da fixture
-  `fees=${sum.json?.feesCents} bruto=${sum.json?.summary?.grossCents} liquido=${sum.json?.summary?.netCents}`
+  'taxas: método 240 + imposto s/ vendas 960 = 1200; bruto − taxas − custo = líquido',
+  sum.json?.methodFeesCents === 240 &&
+    sum.json?.salesTaxCents === 960 &&
+    sum.json?.feesCents === 1200 &&
+    sum.json?.summary?.grossCents - sum.json?.feesCents - sum.json?.productCostsCents ===
+      sum.json?.summary?.netCents,
+  `fees=${sum.json?.feesCents} metodo=${sum.json?.methodFeesCents} imposto=${sum.json?.salesTaxCents} bruto=${sum.json?.summary?.grossCents} liquido=${sum.json?.summary?.netCents}`
 );
 check('imposto Meta Ads: 0 (nunca inventado)', sum.json?.metaAdsTaxCents === 0);
 const byHour = sum.json?.salesByHour ?? [];

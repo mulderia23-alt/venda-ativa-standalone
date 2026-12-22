@@ -134,7 +134,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
         <div className="hbar-row" key={r.name}><span>{r.name}</span><span className="hbar"><i style={{width:`${(r.sales/max)*100}%`}}/></span><span>{fmtInt(r.sales)} · {fmtBRL(r.grossCents)}</span></div>);})}</div>;
     const maxProfit = Math.max(...(report?.rows.map(r=>Math.abs(r.profitCents)) ?? [1]),1);
     return {
-      fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas − Impostos − Custo do produto." />,
+      fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas (pagamento + imposto s/ vendas) − Custo do produto." />,
       fatbruto: <Stat label="Faturamento Bruto" value={fmtBRL(s.grossCents)} tip="Vendas aprovadas menos taxa do gateway." />,
       gastos: <Stat label="Gastos com anúncios" value={fmtBRL(s.spendCents)} tip="Gasto real sincronizado das contas no período/filtros." />,
       roas: <Stat label="ROAS" value={fmtRatio(s.roas)} tone={s.roas==null?undefined:s.roas<1?'bad':'good'} tip="ROAS = Faturamento Bruto / Gastos." />,
@@ -146,7 +146,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} ${s.salesChargeback === 1 ? 'pedido' : 'pedidos'} · ${fmtPct(data.chargebackPct)}`} />,
       despesas: <Stat label="Despesas adicionais" value={fmtBRL(s.expensesCents)} />,
       reembolso: <Stat label="Reembolso" value={fmtPct(data.refundPct)} />,
-      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Forma de pagamento das aprovadas. A taxa do gateway já está descontada do Faturamento Bruto." />,
+      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} sub={`pagamento ${fmtBRL(data.methodFeesCents)} · imposto s/ vendas ${fmtBRL(data.salesTaxCents)}`} tip={`Bruto − Taxas − Custo = Líquido. A taxa do gateway (${fmtBRL(data.gatewayFeesCents)}) já está descontada do Faturamento Bruto.`} />,
       imposto: <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00, nunca inventado." />,
       vendas: <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total`} />,
       cpa: <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="CPA = Gastos / Vendas aprovadas." />,

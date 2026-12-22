@@ -83,6 +83,27 @@ check('preview do WhatsApp é robô', isBotUserAgent('WhatsApp/2.23.20.0 A'));
   check('CAPI omite fbc inválido e mantém fbp válido', sentBody?.data?.[0]?.user_data?.fbc === undefined && !!sentBody?.data?.[0]?.user_data?.fbp);
 }
 {
+  // PageView/ViewContent sem valor (erro 22/12 13:05: "(#100) The
+  // parameter value[0][value] is required"): nenhum custom_data pode ir.
+  const originalFetch = globalThis.fetch;
+  const bodies: any[] = [];
+  globalThis.fetch = (async (_url: string, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: true, status: 200, json: async () => ({ events_received: 1 }) } as any;
+  }) as any;
+  for (const [eventName, valueBrl] of [['PageView', undefined], ['ViewContent', 0], ['ViewContent', Number.NaN]] as const) {
+    await sendPurchaseToMeta({
+      eventName, pixelId: '123', accessToken: 'tok', eventId: `e-${eventName}`,
+      ip: '1.2.3.4', userAgent: 'UA', eventSourceUrl: 'https://loja.exemplo.com/',
+      valueBrl, currency: 'BRL', contentName: 'Kit', numItems: 1
+    });
+  }
+  globalThis.fetch = originalFetch;
+  check('CAPI PageView/ViewContent sem valor: sem custom_data (sem value vazio)',
+    bodies.length === 3 && bodies.every((b) => b?.data?.[0]?.custom_data === undefined),
+    JSON.stringify(bodies.map((b) => b?.data?.[0])));
+}
+{
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () =>
     ({
@@ -109,15 +130,16 @@ await db.insert(schema.campaignMetrics).values({
   metaId: '111', metaAccountId: 'act_1', date: now, status: 'ativo',
   spendCents: 380, budgetCents: 0, impressions: 7, clicks: 0, initiateCheckout: 0
 } as any);
-// 3 vendas reais do Kit (bruto exibido 7416 = amount − gateway)
+// 3 vendas reais do Kit (valores reais 18-19/12: pago 2700 x3,
+// gateway 200/200/284, Pix/Pix/cartão -> bruto 7416, líquido 6776)
 const realOrders = [
-  { externalId: 'real-1', amountCents: 2500, gatewayFeeCents: 0 },
-  { externalId: 'real-2', amountCents: 2500, gatewayFeeCents: 0 },
-  { externalId: 'real-3', amountCents: 2416, gatewayFeeCents: 0 }
+  { externalId: 'real-1', amountCents: 2700, gatewayFeeCents: 200, paymentType: 'pix' },
+  { externalId: 'real-2', amountCents: 2700, gatewayFeeCents: 200, paymentType: 'pix' },
+  { externalId: 'real-3', amountCents: 2700, gatewayFeeCents: 284, paymentType: 'cartao' }
 ];
 for (const o of realOrders) {
   await db.insert(schema.orders).values({
-    ...o, status: 'aprovada', product: 'Kit do Anfitrião 5 Estrelas', paymentType: 'pix',
+    ...o, status: 'aprovada', product: 'Kit do Anfitrião 5 Estrelas',
     partnerFeeCents: 0, email: 'cliente@gmail.com', customerName: 'Cliente Real', date: now,
     utmSource: 'FB', utmMedium: 'Conjunto', utmCampaign: 'Kit PT', utmContent: 'IMG3'
   } as any);
@@ -265,9 +287,18 @@ check('coletor IC real entra 1x; visitorId novo no mesmo aparelho deduplica',
   check('Contas: soma IC = funil e soma vendas = aprovadas (sem UTM incluído)',
     icSum === acct.json?.funnelInitiateCheckout && salesSum === 3,
     `ic=${icSum}/${acct.json?.funnelInitiateCheckout} vendas=${salesSum} linhas=${rows.map((r: any) => r.accountName).join(',')}`);
-  check('Pedidos totais do servidor: bruto 7416, pendentes 0',
-    ped.json?.totals?.grossCents === 7416 && ped.json?.totals?.pendingCents === 0,
+  check('Pedidos totais do servidor: bruto 7416, líquido 6776, pendentes 0',
+    ped.json?.totals?.grossCents === 7416 && ped.json?.totals?.netCents === 6776 && ped.json?.totals?.pendingCents === 0,
     JSON.stringify(ped.json?.totals));
+  // Reconciliação da tela (valores reais): bruto 7416 - taxas 640
+  // (pagamento 195 + imposto s/ vendas 445) - custo 0 = líquido 6776.
+  const sum = await call('GET', `/api/summary?from=${today}&to=${today}`, undefined, cookie);
+  check('Taxas fecham: pagamento 195 + imposto 445 = 640; bruto-taxas-custo=líquido',
+    sum.json?.methodFeesCents === 195 && sum.json?.salesTaxCents === 445 &&
+    sum.json?.feesCents === 640 && sum.json?.gatewayFeesCents === 684 &&
+    sum.json?.summary?.grossCents === 7416 && sum.json?.summary?.netCents === 6776 &&
+    sum.json.summary.grossCents - sum.json.feesCents - sum.json.productCostsCents === sum.json.summary.netCents,
+    JSON.stringify({ fees: sum.json?.feesCents, metodo: sum.json?.methodFeesCents, imposto: sum.json?.salesTaxCents, gateway: sum.json?.gatewayFeesCents, bruto: sum.json?.summary?.grossCents, liquido: sum.json?.summary?.netCents }));
 }
 
 console.log(failures ? `\n${failures} FALHA(S)` : '\nTODOS OS TESTES PASSARAM');

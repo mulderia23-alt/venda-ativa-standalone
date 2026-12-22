@@ -456,11 +456,17 @@ route('GET', '/summary', async (db, req, res) => {
   const pendingEnriched = enriched.filter((o) => o.status === 'pendente');
   const pendingCents = pendingEnriched.reduce((s, o) => s + o.grossCents, 0);
   const approvedEnriched = enriched.filter((o) => o.status === 'aprovada');
-  // Taxas = taxa da forma de pagamento das aprovadas. A taxa do gateway
-  // já saiu do Fat Bruto (grossCents = venda − gateway − coprodutor);
-  // somar o gateway aqui de novo fazia Bruto − Taxas ≠ Líquido (22/12:
-  // bruto R$ 74,16, taxas exibidas R$ 8,79, líquido R$ 67,76).
-  const feesCents = approvedEnriched.reduce((s, o) => s + o.methodFeeCents, 0);
+  // Taxas exibidas = forma de pagamento + imposto sobre vendas das
+  // aprovadas, com quebra explícita. A taxa do gateway já saiu do Fat
+  // Bruto (grossCents = venda − gateway − coprodutor) e vai à parte
+  // (gatewayFeesCents, só para conferência). Sem o imposto no card, a
+  // tela não reconciliava: 22/12 bruto R$ 74,16 − taxas R$ 1,95 ≠
+  // líquido R$ 67,76; faltavam R$ 4,45 de imposto (6%) invisível.
+  // Agora: Bruto − Taxas − Custo = Líquido, centavo a centavo.
+  const methodFeesCents = approvedEnriched.reduce((s, o) => s + o.methodFeeCents, 0);
+  const salesTaxCents = approvedEnriched.reduce((s, o) => s + o.taxCents, 0);
+  const gatewayFeesCents = approvedEnriched.reduce((s, o) => s + o.gatewayFeeCents, 0);
+  const feesCents = methodFeesCents + salesTaxCents;
   // Imposto Meta Ads: sem fonte na Meta para isso — R$ 0, nunca inventado.
   const metaAdsTaxCents = 0;
   const totalOrders = orderRows.length;
@@ -523,6 +529,9 @@ route('GET', '/summary', async (db, req, res) => {
     goals: goalRows,
     pendingCents,
     feesCents,
+    methodFeesCents,
+    salesTaxCents,
+    gatewayFeesCents,
     metaAdsTaxCents,
     refundPct,
     chargebackPct,

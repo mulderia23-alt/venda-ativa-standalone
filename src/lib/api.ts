@@ -218,6 +218,9 @@ export const api = {
       goals: Array<{ id: number; date: string; type: string; targetCents: number }>;
       pendingCents: number;
       feesCents: number;
+      methodFeesCents: number;
+      salesTaxCents: number;
+      gatewayFeesCents: number;
       metaAdsTaxCents: number;
       refundPct: number | null;
       chargebackPct: number | null;
