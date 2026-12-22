@@ -44,10 +44,10 @@ export default function Regras() {
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
       <Card
         title="Regras de automação"
-        subtitle="Ações automáticas sobre campanhas, conjuntos ou anúncios quando uma métrica cruza o limite. A execução é registrada e limitada por dia."
+        subtitle="Registro das regras que você quer aplicar. A execução automática ainda não está ligada: nenhuma regra pausa, ativa ou muda orçamento sozinha."
         actions={<Btn variant="primary" onClick={() => setShowForm(true)}>Adicionar Regra</Btn>}
       >
-        <Tabs tabs={[{id:'meta',label:'Meta'},{id:'google',label:'Google'},{id:'kwai',label:'Kwai'},{id:'tiktok',label:'TikTok'},{id:'taboola',label:'Taboola'}]} value={plat} onChange={setPlat} />
+        <Tabs tabs={[{id:'meta',label:'Meta'},{id:'kwai',label:'Kwai'},{id:'tiktok',label:'TikTok'}]} value={plat} onChange={setPlat} />
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : rules.filter(r=>(r.platform||'meta')===plat).length === 0 ? (

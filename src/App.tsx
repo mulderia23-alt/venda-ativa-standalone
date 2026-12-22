@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './lib/api';
-import { monthStartISO, todayISO } from './lib/format';
+import { todayISO } from './lib/format';
 import { Btn, ErrorBox } from './components/ui';
 import Resumo from './sections/Resumo';
 import Plataforma from './sections/Plataformas';
@@ -22,29 +22,29 @@ type SectionId =
   | 'taxas' | 'despesas' | 'relatorios' | 'pedidos' | 'eventos' | 'notificacoes'
   | 'assinatura' | 'conta' | 'avancado' | 'indique' | 'suporte' | 'novidades' | 'aplicativo';
 
-const NAV: Array<{ id: SectionId; label: string; icon: string; dot?: boolean }> = [
+const NAV: Array<{ id: SectionId; label: string; icon: string }> = [
   { id: 'resumo', label: 'Resumo', icon: '▦' },
   { id: 'meta', label: 'Meta', icon: 'ⓕ' },
   { id: 'google', label: 'Google', icon: 'G' },
   { id: 'kwai', label: 'Kwai', icon: 'K' },
   { id: 'tiktok', label: 'TikTok', icon: '♪' },
   { id: 'taboola', label: 'Taboola', icon: 'T' },
-  { id: 'utms', label: 'UTMs', icon: '🔗' },
-  { id: 'integracoes', label: 'Integrações', icon: '🧩' },
+  { id: 'utms', label: 'UTMs', icon: '⛓' },
+  { id: 'integracoes', label: 'Integrações', icon: '▣' },
   { id: 'regras', label: 'Regras', icon: '⚙' },
   { id: 'taxas', label: 'Taxas', icon: '%' },
-  { id: 'despesas', label: 'Despesas', icon: '💸' },
-  { id: 'relatorios', label: 'Relatórios', icon: '📊' },
-  { id: 'pedidos', label: 'Pedidos', icon: '🧾' },
-  { id: 'eventos', label: 'Eventos', icon: '⚡' },
-  { id: 'notificacoes', label: 'Notificações', icon: '🔔' },
-  { id: 'assinatura', label: 'Assinatura', icon: '👑' },
-  { id: 'conta', label: 'Minha conta', icon: '👤', dot: true },
-  { id: 'avancado', label: 'Avançado', icon: '🛠' },
-  { id: 'indique', label: 'Indique e Ganhe 10%', icon: '🎁' },
-  { id: 'suporte', label: 'Suporte', icon: '💬' },
-  { id: 'novidades', label: 'Novidades', icon: '✨' },
-  { id: 'aplicativo', label: 'Aplicativo', icon: '📱' }
+  { id: 'despesas', label: 'Despesas', icon: '$' },
+  { id: 'relatorios', label: 'Relatórios', icon: '▥' },
+  { id: 'pedidos', label: 'Pedidos', icon: '▤' },
+  { id: 'eventos', label: 'Eventos', icon: '↯' },
+  { id: 'notificacoes', label: 'Notificações', icon: '◔' },
+  { id: 'assinatura', label: 'Assinatura', icon: '◆' },
+  { id: 'conta', label: 'Minha conta', icon: '◎' },
+  { id: 'avancado', label: 'Avançado', icon: '⚙' },
+  { id: 'indique', label: 'Indique e Ganhe 10%', icon: '%' },
+  { id: 'suporte', label: 'Suporte', icon: '?' },
+  { id: 'novidades', label: 'Novidades', icon: '✦' },
+  { id: 'aplicativo', label: 'Aplicativo', icon: '▯' }
 ];
 
 const TITLES: Record<SectionId, string> = {
@@ -73,52 +73,16 @@ const TITLES: Record<SectionId, string> = {
 };
 
 // Uma frase por tela: o que ela mostra e para que serve.
-const SUBTITLES: Record<SectionId, string> = {
-  resumo: 'Visão geral do período: quanto entrou, quanto gastou e quanto lucrou.',
-  meta: 'Resultado dos anúncios no Facebook e Instagram, por campanha, conjunto e anúncio.',
-  tiktok: 'Resultado dos anúncios no TikTok, por campanha, conjunto e anúncio.',
-  kwai: 'Resultado dos anúncios no Kwai, por campanha, conjunto e anúncio.',
-  utms: 'De onde veio cada venda: compare campanhas e origens pelo código UTM.',
-  integracoes: 'Conecte o pixel, o webhook da Wiapy e o gerador de UTMs.',
-  regras: 'Ações automáticas quando uma métrica cruza o limite que você definiu.',
-  taxas: 'Impostos, taxas do gateway e custo do produto usados no faturamento líquido.',
-  despesas: 'Gastos fora dos anúncios — entram no cálculo do lucro.',
-  relatorios: 'Evolução dia a dia (ou hora a hora) e metas diárias de faturamento e lucro.',
-  pedidos: 'Todas as vendas do período, com origem, valor bruto e valor líquido.',
-  eventos: 'O que o pixel e o webhook registraram: funil, eventos e últimos recebimentos.',
-  notificacoes: 'Quando avisar sobre vendas e os horários dos relatórios diários.',
-  assinatura: 'Uso do seu painel — sem mensalidade.',
-  conta: 'Seus dados e como trocar a senha do painel.',
-  avancado: 'Painéis extras e informações técnicas deste deploy.',
-  google: 'Resultado dos anúncios no Google.',
-  taboola: 'Resultado dos anúncios na Taboola.',
-  indique: 'Painel pessoal, sem programa de indicação.',
-  suporte: 'Ajuda do seu painel.',
-  novidades: 'O que mudou no Venda Ativa.',
-  aplicativo: 'Acesse pelo celular.'
-};
-
-const shiftISO = (days: number) => {
-  const d = new Date(Date.now() + days * 86400000);
-  return d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-};
-
-const PRESETS: Array<{ id: string; label: string; from: () => string; to: () => string }> = [
-  { id: 'hoje', label: 'Hoje', from: () => todayISO(), to: () => todayISO() },
-  { id: 'ontem', label: 'Ontem', from: () => shiftISO(-1), to: () => shiftISO(-1) },
-  { id: '7d', label: '7 dias', from: () => shiftISO(-6), to: () => todayISO() },
-  { id: '14d', label: '14 dias', from: () => shiftISO(-13), to: () => todayISO() },
-  { id: '30d', label: '30 dias', from: () => shiftISO(-29), to: () => todayISO() }
-];
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
-  const [section, setSection] = useState<SectionId>('resumo');
+  const [section, setSection] = useState<SectionId>(() => {
+    const h = location.hash.replace('#', '') as SectionId;
+    return NAV.some((n) => n.id === h) ? h : 'resumo';
+  });
   const [from, setFrom] = useState(todayISO());
   const [to, setTo] = useState(todayISO());
-  const [preset, setPreset] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
-  const [hasDemo, setHasDemo] = useState(false);
   const [me, setMe] = useState<{ email: string; name: string } | null>(null);
   const [syncMsg, setSyncMsg] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -136,12 +100,6 @@ export default function App() {
       .catch(() => undefined);
   }, [authed]);
 
-  const applyPreset = (p: (typeof PRESETS)[number]) => {
-    setPreset(p.id);
-    setFrom(p.from());
-    setTo(p.to());
-  };
-
   useEffect(() => {
     api
       .me()
@@ -154,22 +112,8 @@ export default function App() {
   useEffect(() => {
     if (!authed) return;
     const meta = new URLSearchParams(location.search).get('meta');
-    if (meta === 'conectado' || meta === 'erro') setSection('integracoes');
+    if (meta === 'conectado' || meta === 'erro') { setSection('integracoes'); history.replaceState(null, '', '#integracoes'); }
   }, [authed]);
-
-  useEffect(() => {
-    if (!authed) return;
-    api
-      .orders(from, to)
-      .then((r) => setHasDemo(r.orders.some((o) => o.isDemo)))
-      .catch(() => undefined);
-  }, [authed, from, to]);
-
-  const clearDemo = async () => {
-    await api.clearDemo();
-    setHasDemo(false);
-    location.reload();
-  };
 
   // Atualizar: na tela Meta, sincroniza as campanhas com o Gerenciador antes
   // de recarregar; nas demais telas, só recarrega os dados.
@@ -180,7 +124,7 @@ export default function App() {
       try {
         const r = await api.syncMeta();
         setSyncMsg(
-          `Meta sincronizado agora: ${r.accounts} conta(s), ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.errors.length ? ` — ${r.errors.length} conta(s) com erro: ${r.errors.join('; ')}` : ''}.`
+          `Meta sincronizado agora: ${r.accounts} ${r.accounts === 1 ? 'conta' : 'contas'}, ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.errors.length ? ` — ${r.errors.length} ${r.errors.length === 1 ? 'conta' : 'contas'} com erro: ${r.errors.join('; ')}` : ''}.`
         );
       } catch (e) {
         setSyncMsg(`Sincronização do Meta falhou: ${(e as Error).message}`);
@@ -196,6 +140,7 @@ export default function App() {
 
   const goSection = (id: SectionId) => {
     setSection(id);
+    history.replaceState(null, '', `#${id}`);
     setMenuOpen(false);
     window.scrollTo(0, 0);
     if (['google','taboola'].includes(id)) setToast(`${TITLES[id]} não conectado — sem dados reais ainda. Conecte em Integrações quando houver integração.`);
@@ -214,7 +159,6 @@ export default function App() {
         {NAV.map((item) => (
           <button key={item.id} title={item.label} className={`nav-item ${section === item.id ? 'active' : ''}`} onClick={() => goSection(item.id)}>
             <span className="nav-icon">{item.icon}</span><span className="nav-label">{item.label}</span>
-            {item.dot && <span className="nav-dot" />}
           </button>
         ))}
         <div className="sidebar-foot">
@@ -226,32 +170,21 @@ export default function App() {
         <div className="topbar">
           <button className="mobile-menu-btn" aria-label="Abrir menu" onClick={() => setMenuOpen(true)}>☰</button>
           <div className="topbar-title"><h2>Dashboard - Principal</h2></div>
-          <button className="icon-btn" title={hideValues ? 'Mostrar valores' : 'Ocultar valores'} onClick={() => setHideValues(!hideValues)}>{hideValues ? '🙈' : '👁'}</button>
-          <button className="icon-btn" title="Tema escuro (padrão)" onClick={() => setToast('Tema escuro azul-marinho é o padrão do painel.')}>🎨</button>
-          <button className="icon-btn" title="Editar dashboard" onClick={() => { setSection('resumo'); setEditSignal((n) => n + 1); }}>✏️</button>
+          <button className="icon-btn" title={hideValues ? 'Mostrar valores' : 'Ocultar valores'} onClick={() => setHideValues(!hideValues)}>{hideValues ? '◉' : '◎'}</button>
+          {section === 'resumo' && (
+            <button className="icon-btn" title="Editar dashboard" aria-label="Editar dashboard" onClick={() => setEditSignal((n) => n + 1)}>✎</button>
+          )}
           <span className="muted topbar-lang">PT-BR</span>
-          <button className="user-chip" onClick={() => setSection('conta')} title={me?.email ?? 'Minha conta'}>
+          <button className="user-chip" onClick={() => goSection('conta')} title={me?.email ?? 'Minha conta'}>
             <span className="user-avatar">{(me?.name?.trim()?.[0] || 'M').toUpperCase()}</span>
             <span className="user-chip-name">{me?.name || 'Marcos'}<br /><small className="muted">Usuário</small></span>
           </button>
         </div>
         {toast && <div className="toast" onClick={() => setToast('')}>{toast}</div>}
-
         {syncMsg && (
-          <p className="muted" style={{ margin: '12px 24px 0' }}>
-            {syncMsg}
-          </p>
-        )}
-
-        {hasDemo && (
-          <div className="demo-banner">
-            <span>
-              <strong>DEMONSTRAÇÃO</strong> — há dados de exemplo neste painel (pedidos, campanhas e
-              eventos marcados como DEMO).
-            </span>
-            <Btn variant="ghost" onClick={clearDemo}>
-              Apagar dados de demonstração
-            </Btn>
+          <div className="sync-msg" role="status">
+            <span>{syncMsg}</span>
+            <button className="error-close" onClick={() => setSyncMsg('')} aria-label="Fechar">×</button>
           </div>
         )}
 
@@ -259,20 +192,20 @@ export default function App() {
         {section === 'meta' && <Plataforma platform="meta" from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} onRefresh={refresh} />}
         {section === 'google' && <Plataforma platform="google" from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
         {section === 'taboola' && <Plataforma platform="taboola" from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
-        {section === 'tiktok' && <Plataforma platform="tiktok" from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'tiktok' && <Plataforma platform="tiktok" from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
         {section === 'indique' && <div className="empty-box">Painel pessoal do Marcos — sem programa de indicação. Nada para indicar aqui.</div>}
-        {section === 'suporte' && <div className="empty-box">Suporte: fale com o Cérebro neste chat. Integrações em Integrações; regras em Regras; dados em Pedidos/Eventos.</div>}
-        {section === 'novidades' && <div className="card"><div className="card-body"><h3>Novidades</h3><p>17/12/2026 — Painel no padrão UTMify: menu lateral recolhível, Resumo com filtros e dashboard editável, Meta com colunas personalizáveis, sincronização a cada 20 min, pausar/orçamento reais na Meta.</p></div></div>}
-        {section === 'aplicativo' && <div className="empty-box">Sem aplicativo de loja: abra https://venda-ativa-standalone.vercel.app/ no navegador do celular e adicione à tela inicial.</div>}
-        {section === 'kwai' && <Plataforma platform="kwai" from={from} to={to} refreshKey={refreshKey} />}
-        {section === 'utms' && <Utms from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'suporte' && <div className="empty-box">Ajuda rápida: conexões e pixel em <button className="link-btn" onClick={() => goSection('integracoes')}>Integrações</button>; vendas em <button className="link-btn" onClick={() => goSection('pedidos')}>Pedidos</button>; eventos do pixel em <button className="link-btn" onClick={() => goSection('eventos')}>Eventos</button>; automações em <button className="link-btn" onClick={() => goSection('regras')}>Regras</button>.</div>}
+        {section === 'novidades' && <div className="card"><div className="card-body"><h3>Novidades</h3><p>22/12/2026 — Varredura completa: só dados reais (teste/demonstração fora de Pedidos e das métricas), IC com a mesma fonte e escopo em Resumo, Eventos e Meta, filtro de período em todas as telas e Eventos com paginação.</p><p>17/12/2026 — Painel no padrão UTMify: menu lateral recolhível, Resumo com filtros e dashboard editável, Meta com colunas personalizáveis, sincronização a cada 20 min, pausar/orçamento reais na Meta.</p></div></div>}
+        {section === 'aplicativo' && <div className="empty-box">Sem aplicativo de loja: abra <a href="https://venda-ativa-standalone.vercel.app/" target="_blank" rel="noreferrer">venda-ativa-standalone.vercel.app</a> no navegador do celular e adicione à tela inicial.</div>}
+        {section === 'kwai' && <Plataforma platform="kwai" from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
+        {section === 'utms' && <Utms from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
         {section === 'integracoes' && <Integracoes />}
         {section === 'regras' && <Regras />}
         {section === 'taxas' && <Taxas />}
-        {section === 'despesas' && <Despesas from={from} to={to} refreshKey={refreshKey} />}
-        {section === 'relatorios' && <Relatorios from={from} to={to} refreshKey={refreshKey} />}
-        {section === 'pedidos' && <Pedidos from={from} to={to} refreshKey={refreshKey} />}
-        {section === 'eventos' && <Eventos from={from} to={to} refreshKey={refreshKey} />}
+        {section === 'despesas' && <Despesas from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
+        {section === 'relatorios' && <Relatorios from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
+        {section === 'pedidos' && <Pedidos from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
+        {section === 'eventos' && <Eventos from={from} to={to} refreshKey={refreshKey} onPeriod={(f,t)=>{setFrom(f);setTo(t);}} />}
         {section === 'notificacoes' && <Notificacoes />}
         {section === 'assinatura' && <Assinatura />}
         {section === 'conta' && <Conta />}
@@ -287,7 +220,6 @@ function Login({ onOk }: { onOk: () => void }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [demo, setDemo] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -295,20 +227,6 @@ function Login({ onOk }: { onOk: () => void }) {
     setError('');
     try {
       await api.login(email, password);
-      onOk();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const seedDemo = async () => {
-    setBusy(true);
-    try {
-      await api.login(email, password);
-      await api.seedDemo();
-      setDemo(true);
       onOk();
     } catch (err) {
       setError((err as Error).message);
@@ -330,7 +248,6 @@ function Login({ onOk }: { onOk: () => void }) {
         <h1>Entrar no painel</h1>
         <p className="muted">Rastreador próprio de vendas — Meta, TikTok e Kwai.</p>
         {error && <ErrorBox message={error} />}
-        {demo && <p className="muted">Dados de demonstração semeados.</p>}
         <label className="field">
           <span className="field-label">E-mail</span>
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus placeholder="seu@email.com" />
@@ -341,13 +258,6 @@ function Login({ onOk }: { onOk: () => void }) {
         </label>
         <Btn variant="primary" type="submit" disabled={busy || !email || !password}>
           {busy ? 'Entrando…' : 'Entrar'}
-        </Btn>
-        <p className="muted" style={{ marginTop: 14 }}>
-          Primeira vez aqui? Entre com seu e-mail e senha e use o botão abaixo para ver o painel
-          com dados de exemplo (marcados como DEMONSTRAÇÃO, apagáveis com um clique).
-        </p>
-        <Btn variant="ghost" type="button" disabled={busy || !email || !password} onClick={seedDemo}>
-          Entrar e semear dados de demonstração
         </Btn>
       </form>
     </div>

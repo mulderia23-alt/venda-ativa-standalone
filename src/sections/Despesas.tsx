@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { fmtBRL, fmtDate, todayISO } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Field, useConfirm, Badge } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, useConfirm, PeriodFilter, PageHead } from '../components/ui';
 
-export default function Despesas({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
+export default function Despesas({ from, to, refreshKey, onPeriod }: { from: string; to: string; refreshKey: number; onPeriod?: (f: string, t: string) => void }) {
   const [expenses, setExpenses] = useState<Array<{ id: number; name: string; amountCents: number; date: string; isDemo: boolean }>>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -41,14 +41,15 @@ export default function Despesas({ from, to, refreshKey }: { from: string; to: s
 
   return (
     <div>
+      <PageHead title="Despesas" subtitle="Gastos fora dos anúncios — entram no cálculo do lucro." />
       {confirmNode}
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
-      <Card title="Despesas" subtitle={`Total no período: ${fmtBRL(total)} — despesas entram no lucro (Lucro = Fat. Líq − Gastos − Despesas).`}>
-        <div className="filters"><label className="field"><span className="field-label">Buscar / Categoria</span><input placeholder="Qualquer" value={q} onChange={e=>setQ(e.target.value)} /></label></div>
+      <Card title="Despesas" subtitle={`Total no período: ${fmtBRL(total)} — Lucro = faturamento líquido − gastos − despesas.`}>
+        <div className="filters"><PeriodFilter from={from} to={to} onPeriod={onPeriod} /><label className="field"><span className="field-label">Buscar</span><input placeholder="Buscar descrição…" value={q} onChange={e=>setQ(e.target.value)} /></label></div>
         <div className="row" style={{ marginBottom: 12 }}>
-          <input style={{ width: 280 }} placeholder="Descrição da despesa" value={name} onChange={(e) => setName(e.target.value)} />
-          <input style={{ width: 130 }} placeholder="Valor R$" value={amount} onChange={(e) => setAmount(e.target.value)} />
-          <input style={{ width: 170 }} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input placeholder="Descrição da despesa" aria-label="Descrição da despesa" value={name} onChange={(e) => setName(e.target.value)} />
+          <input placeholder="Valor R$" aria-label="Valor em reais" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <input type="date" value={date} aria-label="Data da despesa" onChange={(e) => setDate(e.target.value)} />
           <Btn variant="primary" onClick={add}>Adicionar</Btn>
         </div>
         {loading ? (
@@ -59,16 +60,13 @@ export default function Despesas({ from, to, refreshKey }: { from: string; to: s
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>DATA</th><th>TIPO</th><th>CATEGORIA</th><th>DESCRIÇÃO</th><th className="num">VALOR</th><th>MAIS</th></tr>
+                <tr><th>DATA</th><th>DESCRIÇÃO</th><th className="num">VALOR</th><th></th></tr>
               </thead>
               <tbody>
                 {expenses.filter(e=>!q||e.name.toLowerCase().includes(q.toLowerCase())).map((e) => (
                   <tr key={e.id}>
-                    <td>{fmtDate(e.date)}</td><td>Despesa</td><td>{e.name.split(' ')[0]}</td>
-                    <td>
-                      {e.name}
-                      {e.isDemo && <Badge tone="warn"> DEMO</Badge>}
-                    </td>
+                    <td>{fmtDate(e.date)}</td>
+                    <td>{e.name}</td>
                     <td className="num">{fmtBRL(e.amountCents)}</td>
                     <td>
                       <Btn variant="ghost" onClick={() => ask(`Excluir a despesa "${e.name}"?`, async () => { await api.deleteExpense(e.id); load(); })}>
@@ -82,9 +80,6 @@ export default function Despesas({ from, to, refreshKey }: { from: string; to: s
           </div>
         )}
       </Card>
-      <Field label="" hint="">
-        <span />
-      </Field>
     </div>
   );
 }

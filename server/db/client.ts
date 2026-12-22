@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import * as schema from './schema.js';
 import { eq } from 'drizzle-orm';
 import { hashPassword, adminEmail, dashboardPassword } from '../lib/auth.js';
+import { isTestEvent, isTestOrder } from '../lib/realData.js';
 
 export type DB = NodePgDatabase<typeof schema>;
 
@@ -59,6 +60,9 @@ export async function getDb(): Promise<DB> {
       console.error('[venda-ativa] migrate falhou:', (e as Error).message);
     }
     await seedIfEmpty(db);
+    await cleanupTestData(db).catch((e) =>
+      console.error('[venda-ativa] limpeza de testes falhou:', (e as Error).message)
+    );
   }
   return db;
 }
@@ -169,12 +173,80 @@ async function initPgMem(): Promise<DB> {
     }
   }
   await seedIfEmpty(db);
+  await cleanupTestData(db).catch(() => undefined);
   return db;
+}
+
+
+// Limpeza idempotente de teste/demonstração (regra do Marcos, 22/12/2026:
+// só venda real registrada/contando). Roda na inicialização (cold start) e
+// apaga apenas marcadores explícitos de teste/demo — pedidos, eventos do
+// pixel (incl. Purchase do pedido de teste), métricas/despesas demo e a
+// conta act_demo. Venda real nunca casa com o critério estreito de
+// server/lib/realData.ts. Retorna as contagens removidas.
+export async function cleanupTestData(db: DB): Promise<{
+  orders: number;
+  pixelEvents: number;
+  campaignMetrics: number;
+  expenses: number;
+  adAccounts: number;
+}> {
+  const allOrders = await db.select().from(schema.orders);
+  const testOrders = allOrders.filter((o) => isTestOrder(o));
+  const testExternalIds = new Set(
+    testOrders.map((o) => String(o.externalId ?? '').trim()).filter(Boolean)
+  );
+  const allEvents = await db.select().from(schema.pixelEvents);
+  const testEvents = allEvents.filter(
+    (e) =>
+      isTestEvent(e) ||
+      (e.eventName === 'Purchase' &&
+        !!e.externalId &&
+        testExternalIds.has(String(e.externalId).trim()))
+  );
+  for (const e of testEvents) {
+    await db.delete(schema.pixelEvents).where(eq(schema.pixelEvents.id, e.id));
+  }
+  for (const o of testOrders) {
+    await db.delete(schema.orders).where(eq(schema.orders.id, o.id));
+  }
+  const demoMetrics = await db
+    .select({ id: schema.campaignMetrics.id })
+    .from(schema.campaignMetrics)
+    .where(eq(schema.campaignMetrics.isDemo, true));
+  for (const r of demoMetrics) {
+    await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, r.id));
+  }
+  const demoExpenses = await db
+    .select({ id: schema.expenses.id })
+    .from(schema.expenses)
+    .where(eq(schema.expenses.isDemo, true));
+  for (const r of demoExpenses) {
+    await db.delete(schema.expenses).where(eq(schema.expenses.id, r.id));
+  }
+  const demoAccounts = await db
+    .select({ id: schema.adAccounts.id })
+    .from(schema.adAccounts)
+    .where(eq(schema.adAccounts.accountId, 'act_demo'));
+  for (const r of demoAccounts) {
+    await db.delete(schema.adAccounts).where(eq(schema.adAccounts.id, r.id));
+  }
+  const removed = {
+    orders: testOrders.length,
+    pixelEvents: testEvents.length,
+    campaignMetrics: demoMetrics.length,
+    expenses: demoExpenses.length,
+    adAccounts: demoAccounts.length
+  };
+  if (Object.values(removed).some((n) => n > 0)) {
+    console.log('[venda-ativa] testes/demonstração removidos:', removed);
+  }
+  return removed;
 }
 
 // Semeia os registros base (uma única vez): dashboard Principal, taxas,
 // tarifas por pagamento, custos de produto, perfil e o pixel do galinheiro.
-// Não cria dados de demonstração — isso é opcional, via /api/seed-demo.
+// Não cria dados de demonstração — o painel só registra dado real.
 export async function seedIfEmpty(db: DB): Promise<void> {
   const [dash] = await db.select().from(schema.dashboards).limit(1);
   if (!dash) {

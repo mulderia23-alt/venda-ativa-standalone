@@ -18,6 +18,7 @@ import * as schema from '../../server/db/schema.js';
 import { mapHotmartPayload } from '../../server/lib/hotmart.js';
 import { getFxRateToBrl, convertCentsToBrl } from '../../server/lib/fx.js';
 import { maybeSendPurchase } from '../../server/routes.js';
+import { isTestOrder } from '../../server/lib/realData.js';
 
 function send(res: any, status: number, body: Record<string, unknown>): void {
   res.status(status);
@@ -128,7 +129,13 @@ export default async function handler(req: any, res: any): Promise<void> {
     // Sem visitante casado, o sck (id do anúncio) ainda atribui ao criativo.
     if (!utm.utmContent && o.sck) utm.utmContent = o.sck;
 
-    const isTest = o.externalId.startsWith('TESTE-') || o.email.endsWith('@teste.venda-ativa');
+    const isTest = isTestOrder(o);
+    // Venda de teste não registra como venda real nem dispara Purchase
+    // (regra do Marcos, 22/12). O evento bruto já ficou no histórico.
+    if (isTest) {
+      send(res, 200, { ok: true, received: mapped.eventLabel, order: null, test: true });
+      return;
+    }
     // Order-bump: herda atribuição do pedido pai e leva o nome dele como
     // prefixo, para casar com o pixel do país certo (PT/IT) no Purchase.
     let productLabel = o.product;
@@ -193,7 +200,7 @@ export default async function handler(req: any, res: any): Promise<void> {
             test: isTest
           }
         },
-        isDemo: isTest,
+        isDemo: false,
         updatedAt: new Date()
       })
       .onConflictDoUpdate({
@@ -212,7 +219,7 @@ export default async function handler(req: any, res: any): Promise<void> {
       })
       .returning();
 
-    if ((row.status === 'aprovada' || row.status === 'pendente') && !row.isDemo) {
+    if (row.status === 'aprovada' || row.status === 'pendente') {
       await maybeSendPurchase(db, row);
     }
 

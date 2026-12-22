@@ -1,23 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, type MetaConnection, type MetaAdAccount, type Pixel, type Webhook } from '../lib/api';
 import { fmtDateTime, buildUtmUrl } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, Tabs, useConfirm } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, Toggle, Tabs, useConfirm, PageHead } from '../components/ui';
 
 const PLATFORMS = [
   { value: 'wiapy', label: 'Wiapy' },
-  { value: 'hotmart', label: 'Hotmart' },
-  { value: 'kiwify', label: 'Kiwify' },
-  { value: 'cartpanda', label: 'CartPanda' },
-  { value: 'eduzz', label: 'Eduzz' },
-  { value: 'monetizze', label: 'Monetizze' },
-  { value: 'perfectpay', label: 'Perfect Pay' },
-  { value: 'yampi', label: 'Yampi' },
-  { value: 'cakto', label: 'Cakto' },
-  { value: 'braip', label: 'Braip' },
-  { value: 'ticto', label: 'Ticto' },
-  { value: 'kirvano', label: 'Kirvano' },
-  { value: 'greenn', label: 'Greenn' },
-  { value: 'outra', label: 'Outra' }
+  { value: 'hotmart', label: 'Hotmart' }
 ];
 
 
@@ -67,14 +55,6 @@ export default function Integracoes() {
     }
   };
 
-  const testWebhook = async (w: Webhook) => {
-    try {
-      await api.testWebhook(w.id);
-      load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
 
   if (loading) return <p className="muted">Carregando…</p>;
   if (error) return <ErrorBox message={error} />;
@@ -82,6 +62,7 @@ export default function Integracoes() {
 
   return (
     <div>
+      <PageHead title="Integrações" subtitle="Contas de anúncio, webhooks de venda, UTMs e pixel — tudo com dados reais." />
       {confirmNode}
       {copied && <p className="muted">Copiado: {copied}</p>}
       <Tabs tabs={[{id:'anuncios',label:'Anúncios'},{id:'webhooks',label:'Webhooks'},{id:'utms',label:'UTMs'},{id:'pixel',label:'Pixel'},{id:'whatsapp',label:'WhatsApp'},{id:'testes',label:'Testes'}]} value={tab} onChange={setTab} />
@@ -132,7 +113,7 @@ export default function Integracoes() {
           <Btn variant="primary" onClick={() => setShowWebhook(true)}>+ Webhook</Btn>
         </div>
         {data.webhooks.length === 0 ? (
-          <Empty>Nenhum webhook cadastrado. O webhook da Wiapy já vem pronto no seed — cadastre um se ele não estiver aqui.</Empty>
+          <Empty>Nenhum webhook cadastrado. Cadastre o webhook da sua plataforma de vendas.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
@@ -151,7 +132,7 @@ export default function Integracoes() {
                     </td>
                     <td>{w.lastEventAt ? `${w.lastEventLabel} · ${fmtDateTime(w.lastEventAt)}` : '—'}</td>
                     <td>
-                      <Btn variant="ghost" onClick={() => testWebhook(w)}>Testar</Btn>{' '}
+                      
                       <Btn variant="ghost" onClick={() => ask(`Excluir o webhook "${w.name}"?`, async () => { await api.deleteWebhook(w.id); load(); })}>Excluir</Btn>
                     </td>
                   </tr>
@@ -334,7 +315,7 @@ function MetaAdsCard() {
     try {
       const r = await api.syncMeta();
       setInfo(
-        `Sincronizado: ${r.accounts} conta(s), ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios em ${r.days} dias — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.skippedDemo ? `, ${r.skippedDemo} puladas (demonstração)` : ''}${r.errors.length ? ` — ${r.errors.length} conta(s) com erro: ${r.errors.join('; ')}` : ''}.`
+        `Sincronizado: ${r.accounts} ${r.accounts === 1 ? 'conta' : 'contas'}, ${r.campaigns} campanhas, ${r.adsets} conjuntos, ${r.ads} anúncios em ${r.days} dias — ${r.inserted} linhas novas, ${r.updated} atualizadas${r.skippedDemo ? `, ${r.skippedDemo} puladas por conflito com linha antiga` : ''}${r.errors.length ? ` — ${r.errors.length} ${r.errors.length === 1 ? 'conta' : 'contas'} com erro: ${r.errors.join('; ')}` : ''}.`
       );
       await load();
     } catch (e) {
@@ -403,7 +384,7 @@ function MetaAdsCard() {
   return (
     <Card
       title="Meta Ads — Gerenciador de Anúncios"
-      subtitle="As campanhas ativadas no gerenciador aparecem na tela Meta, com gasto e métricas por dia — na mesma estrutura (contas, campanhas, conjuntos, anúncios)."
+      subtitle="As campanhas ativadas no Gerenciador de Anúncios aparecem na tela Meta, com gasto e métricas por dia — na mesma estrutura (contas, campanhas, conjuntos, anúncios)."
     >
       {confirmNode}
       {error && <ErrorBox message={error} />}
@@ -413,12 +394,12 @@ function MetaAdsCard() {
       ) : !conn ? (
         <>
           <p className="muted">
-            Conecte seu perfil do Facebook para trazer as campanhas do gerenciador — igual à
-            UTMify. Você autoriza com a sua conta e escolhe quais contas de anúncio sincronizar.
+            Conecte seu perfil do Facebook para trazer as campanhas do Gerenciador de Anúncios.
+            Você autoriza com a sua conta e escolhe quais contas de anúncio sincronizar.
           </p>
           <div className="row">
             <Btn variant="primary" disabled={busy} onClick={connectOAuth}>
-              Adicionar perfil
+              Conectar com o Facebook
             </Btn>
           </div>
           <p className="muted" style={{ marginTop: 16 }}>
@@ -509,9 +490,9 @@ function MetaAdsCard() {
 
           <h4 style={{ margin: '16px 0 4px' }}>Contas de Anúncio (Meta)</h4>
           <p className="muted">
-            Ligue a chavinha só da conta que você quer trabalhar: só ela sincroniza e só os dados
+            Ligue o interruptor só da conta que você quer trabalhar: só ela sincroniza e só os dados
             dela aparecem no dashboard (Resumo e Meta). Conta desligada não aparece em lugar
-            nenhum — por padrão, nenhuma ligada = dashboard vazio, como na UTMify.
+            nenhum — por padrão, nenhuma ligada = dashboard vazio.
           </p>
           <div className="row" style={{ marginBottom: 8 }}>
             <span className="muted">Ativar todas:</span>
@@ -546,7 +527,7 @@ function MetaAdsCard() {
           <p className="muted" style={{ marginTop: 8 }}>
             O status (Ativa/Desabilitada) vem da Meta. Conta desligada não sincroniza e some do
             Resumo, da tela Meta e dos filtros; campanha pausada dentro da conta ligada continua
-            aparecendo. O gasto da Meta vem somente do sync automático, nunca de lançamento manual.
+            aparecendo. O gasto da Meta vem somente da sincronização automática, nunca de lançamento manual.
           </p>
 
           <div className="row">
@@ -562,7 +543,7 @@ function MetaAdsCard() {
           </div>
           <p className="muted">
             A sincronização traz os últimos 30 dias das contas ligadas e roda sozinha a cada
-            20 minutos (e ao abrir a tela Meta, se o último sync tiver mais de 10 min). Não é
+            20 minutos (e ao abrir a tela Meta, se a última sincronização tiver mais de 10 min). Não é
             tempo real — a Meta atrasa alguns minutos. Na tela Meta, o interruptor pausa/ativa
             de verdade e o orçamento diário é editável clicando no valor.
           </p>
@@ -709,7 +690,7 @@ function PixelForm({ pixel, onClose, onSaved }: { pixel: Pixel | null; onClose: 
           </select>
         </Field>
         {f.platform !== 'taboola' && f.platform !== 'google' && (
-          <Field label={f.platform === 'meta' ? 'ID do Pixel (Meta, opcional)' : 'ID do Pixel'} hint="Opcional: sem ele, o tracking nosso funciona igual; com ID + token, os eventos também vão para a plataforma (navegador + servidor).">
+          <Field label={f.platform === 'meta' ? 'ID do Pixel (Meta, opcional)' : 'ID do Pixel'} hint={f.platform === 'meta' ? 'Opcional: sem ele, o rastreamento nosso funciona igual; com ID + token, os eventos também vão para a Meta (navegador + servidor).' : 'Opcional: nesta plataforma o pixel só registra os eventos no painel; o envio para a plataforma ainda não está ligado.'}>
             <input value={f.pixelId} onChange={(e) => set('pixelId', e.target.value)} placeholder="Ex.: 1701449081574909" />
           </Field>
         )}
@@ -869,7 +850,7 @@ function Testes({ lastPurchase, lastWebhook }: { lastPurchase: { occurredAt: num
               {lastWebhook.label} · {fmtDateTime(new Date(lastWebhook.receivedAt))}
             </p>
           ) : (
-            <Empty>Nenhum evento recebido ainda. Faça uma compra teste no checkout.</Empty>
+            <Empty>Nenhum evento recebido ainda. Os eventos reais do pixel e do webhook aparecem aqui.</Empty>
           )}
         </div>
         <div>

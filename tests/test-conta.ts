@@ -62,7 +62,7 @@ check('só AD2: filtro lista só AD2', JSON.stringify(s1.json?.filterOptions?.ac
 check('só AD2: funil cliques 20', s1.json?.metaFunnel?.clicks === 20, JSON.stringify(s1.json?.metaFunnel));
 const p1 = await call('GET', `/api/platform?platform=meta&level=campaign&${range}`, undefined, cookie);
 const names1 = (p1.json?.rows ?? []).map((r: any) => r.campaignName).sort();
-check('só AD2: Meta mostra as 2 campanhas da AD2 (ativa + pausada)', JSON.stringify(names1) === JSON.stringify(['camp-ad2', 'camp-ad2-pausada']), JSON.stringify(names1));
+check('só AD2: Meta mostra as 2 campanhas da AD2 (ativa + pausada) + linha sem UTM da venda sem atribuição', JSON.stringify([...names1].sort()) === JSON.stringify(['camp-ad2', 'camp-ad2-pausada', 'sem UTM']), JSON.stringify(names1));
 check('só AD2: campanha pausada continua com toggle/status', (p1.json?.rows ?? []).some((r: any) => r.campaignName === 'camp-ad2-pausada' && r.status === 'pausado'));
 // Filtro pedindo a conta desligada não traz nada dela.
 const sOff = await call('GET', `/api/summary?${range}&account=AD4`, undefined, cookie);

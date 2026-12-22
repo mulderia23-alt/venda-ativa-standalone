@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../lib/api';
 import { fmtBRL, fmtPct, fmtRatio, fmtInt, downloadText } from '../lib/format';
-import { Card, Stat, ErrorBox, Empty, Btn, PeriodFilter } from '../components/ui';
+import { Card, Stat, ErrorBox, Empty, Btn, PeriodFilter, InfoTip } from '../components/ui';
 
 type LayoutItem = { id: string; span: number };
 const DEFAULT_LAYOUT: LayoutItem[] = [
@@ -59,9 +59,10 @@ function FunnelCard({ stages }: { stages: Array<[string, number, number | null]>
     <section className="card funnel-card">
       <div className="card-head">
         <h3>Funil de Conversão (Meta Ads)</h3>
-        <span className="info-tip" title="Percentuais sobre os Cliques reais da Meta, da conta ligada.">ⓘ</span>
+        <InfoTip tip="Percentuais sobre os Cliques reais da Meta, da conta ligada. ICs e visitas vêm do pixel da página." />
       </div>
       <div className="card-body funnel-body">
+        {!hasData && <p className="muted funnel-empty">Sem cliques nem eventos no período.</p>}
         <svg viewBox={`0 0 ${W} ${H}`} className="funnel-svg" role="img"
           aria-label={stages.map(([l, n, p]) => `${l}: ${n} (${p == null ? '—' : fmtPct(p)})`).join(', ')}>
           <defs>
@@ -136,13 +137,13 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas − Impostos − Custo do produto." />,
       fatbruto: <Stat label="Faturamento Bruto" value={fmtBRL(s.grossCents)} tip="Vendas aprovadas menos taxa do gateway." />,
       gastos: <Stat label="Gastos com anúncios" value={fmtBRL(s.spendCents)} tip="Gasto real sincronizado das contas no período/filtros." />,
-      roas: <Stat label="ROAS" value={fmtRatio(s.roas)} tone={s.roas!=null&&s.roas<1?'bad':'good'} tip="ROAS = Faturamento Bruto / Gastos." />,
+      roas: <Stat label="ROAS" value={fmtRatio(s.roas)} tone={s.roas==null?undefined:s.roas<1?'bad':'good'} tip="ROAS = Faturamento Bruto / Gastos." />,
       lucro: <Stat label="Lucro" value={fmtBRL(s.profitCents)} tone={s.profitCents>=0?'good':'bad'} tip="Lucro = Fat. Líquido − Gastos − Despesas." />,
-      pendentes: <Stat label="Vendas Pendentes" value={fmtBRL(data.pendingCents)} sub={`${fmtInt(s.salesPending)} pedido(s)`} />,
-      roi: <Stat label="ROI" value={fmtPct(s.roiPct)} tone={s.roiPct!=null&&s.roiPct<100?'bad':'good'} tip="ROI = Fat. Líquido / Gastos." />,
+      pendentes: <Stat label="Vendas Pendentes" value={fmtBRL(data.pendingCents)} sub={`${fmtInt(s.salesPending)} ${s.salesPending === 1 ? 'pedido' : 'pedidos'}`} />,
+      roi: <Stat label="ROI" value={fmtPct(s.roiPct)} tone={s.roiPct==null?undefined:s.roiPct<100?'bad':'good'} tip="ROI = Fat. Líquido / Gastos." />,
       custos: <Stat label="Custos de Produto" value={fmtBRL(data.productCostsCents)} tip="Custo cadastrado em Taxas × vendas aprovadas." />,
-      reembolsadas: <Stat label="Vendas Reembolsadas" value={fmtBRL(data.refundedCents)} sub={`${fmtInt(s.salesRefunded)} pedido(s)`} />,
-      chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} pedido(s) · ${fmtPct(data.chargebackPct)}`} />,
+      reembolsadas: <Stat label="Vendas Reembolsadas" value={fmtBRL(data.refundedCents)} sub={`${fmtInt(s.salesRefunded)} ${s.salesRefunded === 1 ? 'pedido' : 'pedidos'}`} />,
+      chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} ${s.salesChargeback === 1 ? 'pedido' : 'pedidos'} · ${fmtPct(data.chargebackPct)}`} />,
       despesas: <Stat label="Despesas adicionais" value={fmtBRL(s.expensesCents)} />,
       reembolso: <Stat label="Reembolso" value={fmtPct(data.refundPct)} />,
       taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} tip="Gateway + forma de pagamento das aprovadas." />,
@@ -205,7 +206,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       <div style={{flex:1,minWidth:0,paddingLeft:editing?20:0}}>
         <div className="page-head">
           <h1>Resumo</h1>
-          <span className="muted">{updatedAt ? `Atualizado ${updatedAt.toLocaleTimeString('pt-BR')}` : ''}</span>
+          <span className="muted">{updatedAt ? `Atualizado às ${updatedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}</span>
           <span style={{flex:1}} />
           <Btn variant="primary" onClick={() => onRefresh?.()}>Atualizar</Btn>
         </div>
@@ -234,9 +235,9 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
         {data && !data.hasEnabledAccount && (!platform || platform === 'meta') && (
           <div className="empty-account-box">
             <strong>Nenhuma conta de anúncio ligada.</strong> Por padrão, nada aparece aqui —
-            ligue a chavinha da conta que você quer trabalhar em{' '}
+            ligue o interruptor da conta que você quer trabalhar em{' '}
             <strong>Integrações → Anúncios</strong> e só os dados dela vão aparecer neste
-            dashboard, como na UTMify.
+            dashboard.
           </div>
         )}
         {editing && (
@@ -273,7 +274,12 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
             ))}
           </div>
         )}
-        <p className="muted" style={{marginTop:14}}>Vendas sem UTM no período/filtros: {fmtInt(data?.noUtmSales ?? 0)} — sem atribuição, nunca inventadas.</p>
+        {(data?.noUtmSales ?? 0) > 0 && (
+          <p className="muted" style={{ marginTop: 14 }}>
+            Vendas sem UTM no período/filtros: {fmtInt(data?.noUtmSales ?? 0)} — sem atribuição,
+            nunca inventadas.
+          </p>
+        )}
       </div>
     </div>
   );

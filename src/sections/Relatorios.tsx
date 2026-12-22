@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { fmtBRL, fmtInt, fmtRatio, toCSV, downloadText, todayISO } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Field } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Field, PeriodFilter, PageHead } from '../components/ui';
 
-export default function Relatorios({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
+export default function Relatorios({ from, to, refreshKey, onPeriod }: { from: string; to: string; refreshKey: number; onPeriod?: (f: string, t: string) => void }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.report>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -57,7 +57,9 @@ export default function Relatorios({ from, to, refreshKey }: { from: string; to:
 
   return (
     <div>
+      <PageHead title="Relatórios" subtitle="Evolução do período e metas diárias, nos mesmos números do Resumo." />
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
+      <div className="filters"><PeriodFilter from={from} to={to} onPeriod={onPeriod} /></div>
       <Card
         title="Relatórios"
         subtitle={data?.hourly ? 'Período de um único dia — linhas por hora.' : 'Linhas por dia, com vendas, gastos, despesas, faturamento, lucro e ROAS.'}
@@ -66,7 +68,7 @@ export default function Relatorios({ from, to, refreshKey }: { from: string; to:
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : !data || data.rows.length === 0 ? (
-          <Empty>Sem dados no período. Ajuste o período no topo da tela ou cadastre vendas e gastos para ver a evolução aqui.</Empty>
+          <Empty>Sem dados no período. Ajuste o período acima ou cadastre vendas e gastos para ver a evolução aqui.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
@@ -103,12 +105,12 @@ export default function Relatorios({ from, to, refreshKey }: { from: string; to:
 
       <Card title="Metas diárias">
         <div className="row" style={{ marginBottom: 12 }}>
-          <input style={{ width: 170 }} type="date" value={goalDate} onChange={(e) => setGoalDate(e.target.value)} />
-          <select style={{ width: 180 }} value={goalType} onChange={(e) => setGoalType(e.target.value)}>
+          <input type="date" value={goalDate} aria-label="Data da meta" onChange={(e) => setGoalDate(e.target.value)} />
+          <select value={goalType} aria-label="Tipo da meta" onChange={(e) => setGoalType(e.target.value)}>
             <option value="liquido">Faturamento líquido</option>
             <option value="lucro">Lucro</option>
           </select>
-          <input style={{ width: 150 }} placeholder="Meta R$" value={goalValue} onChange={(e) => setGoalValue(e.target.value)} />
+          <input placeholder="Meta R$" aria-label="Valor da meta em reais" value={goalValue} onChange={(e) => setGoalValue(e.target.value)} />
           <Btn variant="primary" onClick={addGoal}>Adicionar meta</Btn>
         </div>
         {goals.length === 0 ? (

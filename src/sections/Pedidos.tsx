@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, type Order } from '../lib/api';
 import { fmtBRL, fmtDate, fmtDateTime, STATUS_LABEL, PAYMENT_LABEL, todayISO, toCSV, downloadText } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Badge, useConfirm, PeriodFilter, PageHead } from '../components/ui';
 
-export default function Pedidos({ from, to, refreshKey }: { from: string; to: string; refreshKey: number }) {
+export default function Pedidos({ from, to, refreshKey, onPeriod }: { from: string; to: string; refreshKey: number; onPeriod?: (f: string, t: string) => void }) {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totals, setTotals] = useState({ approvedCount: 0, grossCents: 0, netCents: 0, pendingCount: 0, pendingCents: 0 });
+  const [hasAccount, setHasAccount] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('');
@@ -21,6 +24,9 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
       .orders(from, to, extra)
       .then((r) => {
         setOrders(r.orders);
+        setTotal(r.total);
+        setTotals(r.totals);
+        setHasAccount(r.hasEnabledAccount);
         setError('');
       })
       .catch((e) => setError((e as Error).message))
@@ -65,11 +71,10 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
 
   return (
     <div>
+      <PageHead title="Pedidos" subtitle="Só vendas reais do período, com faturamento bruto e líquido por pedido." />
       {confirmNode}
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
       <Card
-        title="Pedidos"
-        subtitle="Vendas do período, com faturamento bruto e líquido calculados por pedido."
         actions={
           <div className="row">
             <Btn onClick={exportCsv}>Exportar CSV</Btn>
@@ -81,21 +86,19 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
         }
       >
         <div className="filters">
+          <PeriodFilter from={from} to={to} onPeriod={onPeriod} />
           <label className="field"><span className="field-label">Status</span><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Qualquer</option><option value="aprovada">Aprovada</option><option value="pendente">Pendente</option><option value="reembolsada">Reembolsada</option><option value="chargeback">Chargeback</option></select></label>
-          <label className="field"><span className="field-label">Produto</span><input placeholder="Qualquer" value={product} onChange={(e) => setProduct(e.target.value)} /></label>
+          <label className="field"><span className="field-label">Produto</span><input placeholder="Buscar produto…" value={product} onChange={(e) => setProduct(e.target.value)} /></label>
           <label className="field"><span className="field-label">Buscar</span><input placeholder="E-mail, cliente ou UTM" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-          <select style={{ display: "none" }} value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="">Todos os status</option>
-            <option value="aprovada">Aprovada</option>
-            <option value="pendente">Pendente</option>
-            <option value="reembolsada">Reembolsada</option>
-            <option value="chargeback">Chargeback</option>
-          </select>
+
         </div>
+        {!hasAccount && !loading && (
+          <div className="empty-box"><strong>Nenhuma conta de anúncio ligada.</strong> Ligue o interruptor da conta em Integrações → Anúncios para as vendas dela aparecerem aqui.</div>
+        )}
         {loading ? (
           <p className="muted">Carregando…</p>
         ) : orders.length === 0 ? (
-          <Empty>Nenhum pedido no período. Vendas da Wiapy entram sozinhas pelo webhook; ou cadastre manualmente / importe o CSV.</Empty>
+          <Empty>Nenhum pedido no período. Vendas da Wiapy e da Hotmart entram sozinhas pelo webhook; ou cadastre manualmente / importe o CSV.</Empty>
         ) : (
           <div className="table-wrap">
             <table>
@@ -103,9 +106,9 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
               <tbody>
                 {orders.map((o) => (
                   <tr key={o.id}>
-                    <td title={fmtDateTime(o.date)}>{fmtDate(o.date)}</td>
+                    <td>{fmtDateTime(o.date)}</td>
                     <td><Badge tone={o.status === 'aprovada' ? 'good' : o.status === 'pendente' ? 'warn' : 'bad'}>{STATUS_LABEL[o.status] ?? o.status}</Badge></td>
-                    <td>{o.product}{o.isDemo && <Badge tone="warn"> DEMO</Badge>}</td>
+                    <td>{o.product}</td>
                     <td className="num">{fmtBRL(o.grossCents)}</td><td className="num">{fmtBRL(o.netCents)}</td>
                     <td>{PAYMENT_LABEL[o.paymentType] ?? o.paymentType}</td><td>{o.email || o.customerName || '—'}</td>
                     <td>{o.utmSource || '—'}</td><td>{o.utmMedium || '—'}</td><td>{o.utmCampaign || '—'}</td>
@@ -114,7 +117,7 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
                   </tr>
                 ))}
               </tbody>
-              <tfoot><tr><td colSpan={3}><strong>Totais ({orders.length})</strong></td><td className="num"><strong>{fmtBRL(orders.reduce((a,o)=>a+o.grossCents,0))}</strong></td><td className="num"><strong>{fmtBRL(orders.reduce((a,o)=>a+o.netCents,0))}</strong></td><td colSpan={10}></td></tr></tfoot>
+              <tfoot><tr><td colSpan={3}><strong>Totais aprovadas ({totals.approvedCount} de {total} {total === 1 ? 'pedido' : 'pedidos'} no período)</strong>{totals.pendingCount > 0 && <span className="muted"> · pendentes: {fmtBRL(totals.pendingCents)}</span>}</td><td className="num"><strong>{fmtBRL(totals.grossCents)}</strong></td><td className="num"><strong>{fmtBRL(totals.netCents)}</strong></td><td colSpan={10}></td></tr></tfoot>
             </table>
           </div>
         )}
@@ -144,16 +147,16 @@ export default function Pedidos({ from, to, refreshKey }: { from: string; to: st
 
 function OrderForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState({
-    product: '60 Projetos Galinheiro e Viveiro',
+    product: '',
     status: 'aprovada',
     paymentType: 'pix',
-    amount: '27',
+    amount: '',
     date: todayISO(),
     email: '',
     customerName: '',
-    utmSource: 'facebook',
-    utmMedium: 'cpc',
-    utmCampaign: 'galinheiro',
+    utmSource: '',
+    utmMedium: '',
+    utmCampaign: '',
     utmContent: '',
     utmTerm: '',
     src: ''
@@ -229,7 +232,7 @@ function ImportForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
   const run = async () => {
     try {
       const r = await api.importOrders(csv);
-      setResult(`${r.imported} pedido(s) importado(s), ${r.skipped} ignorado(s) (duplicado ou inválido).`);
+      setResult(`${r.imported} ${r.imported === 1 ? 'pedido importado' : 'pedidos importados'}, ${r.skipped} ${r.skipped === 1 ? 'ignorado' : 'ignorados'} (duplicado ou inválido).`);
       onSaved();
     } catch (e) {
       setError((e as Error).message);
@@ -243,7 +246,7 @@ function ImportForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
         label="Cole a planilha (CSV com ponto e vírgula)"
         hint="Cabeçalho: data;status;produto;pagamento;valor;email;utm_source;utm_medium;utm_campaign;utm_content;utm_term;src;sck — valor em R$ (ex.: 27,00). Pedidos duplicados (mesma data + e-mail + produto + valor) são ignorados."
       >
-        <textarea rows={10} value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={'data;status;produto;pagamento;valor;email;utm_source;utm_medium;utm_campaign;utm_content;utm_term;src;sck\n2026-12-08;aprovada;60 Projetos Galinheiro e Viveiro;pix;27,00;cliente@exemplo.com;facebook;cpc;galinheiro;;;'} />
+        <textarea rows={10} value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={'data;status;produto;pagamento;valor;email;utm_source;utm_medium;utm_campaign;utm_content;utm_term;src;sck\n2026-12-08;aprovada;60 Projetos Galinheiro e Viveiro;pix;27,00;cliente@email.com;facebook;cpc;galinheiro;;;'} />
       </Field>
       <div className="row-end">
         <Btn variant="ghost" onClick={onClose}>Fechar</Btn>

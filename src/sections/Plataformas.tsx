@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type PlatformRow, type MetaConnection } from '../lib/api';
 import { fmtBRL, fmtDateTime, fmtInt, fmtPct, fmtRatio, todayISO } from '../lib/format';
-import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, Toggle, useConfirm, Badge, PeriodFilter } from '../components/ui';
+import { Card, Btn, ErrorBox, Empty, Modal, Field, Tabs, Toggle, useConfirm, Badge, PeriodFilter, PageHead } from '../components/ui';
 import {
   emptyHierarchy, hierarchyLabels, isHierarchyEmpty, keyForLevel, matchesHierarchy,
   toggleHierarchy, type HierarchySelection
@@ -52,6 +52,8 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const [showSpend, setShowSpend] = useState(false);
   const [bulkValue, setBulkValue] = useState('');
   const [lastSync, setLastSync] = useState<string | null>(null);
+  const [metricsUpdatedAt, setMetricsUpdatedAt] = useState<string | null>(null);
+  const [eventsUpdatedAt, setEventsUpdatedAt] = useState<string | null>(null);
   const [conn, setConn] = useState<MetaConnection | null>(null);
   const [connLoaded, setConnLoaded] = useState(false);
   const [nameFilter, setNameFilter] = useState('');
@@ -66,7 +68,16 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   const [actionLog, setActionLog] = useState<Array<{ id: number; action: string; name: string; beforeValue: string; afterValue: string; status: string; detail: string; createdAt: string }>>([]);
   const autoSyncTried = useRef(false);
   const ALL_COLS = ['vendas','cpa','gastos','faturamento','lucro','roas','margem','roi','ic','cpi','cpc','ctr','cpm','impressoes','cliques','bidcap','gastomin','gastomax','cpv'];
-  const [cols, setCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('va-cols-'+platform) || 'null') || ALL_COLS; } catch { return ALL_COLS; } });
+  const DEFAULT_COLS = ALL_COLS.filter((c) => !['bidcap', 'gastomin', 'gastomax', 'cpv'].includes(c));
+  const [cols, setCols] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('va-cols-' + platform) || 'null') as string[] | null;
+      if (!saved) return DEFAULT_COLS;
+      // Padrão antigo salvo (com colunas sempre "—") migra para o novo.
+      if (saved.length === ALL_COLS.length && ALL_COLS.every((c) => saved.includes(c))) return DEFAULT_COLS;
+      return saved.filter((c) => ALL_COLS.includes(c));
+    } catch { return DEFAULT_COLS; }
+  });
   const [showCols, setShowCols] = useState(false);
   const [draftCols, setDraftCols] = useState<string[]>(cols);
   const { ask, node: confirmNode } = useConfirm();
@@ -86,6 +97,8 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         setPageViews(r.pageViews);
         setCampaignProducts(r.campaignProducts);
         setApiEnabled(r.enabledAccounts ?? []);
+        setMetricsUpdatedAt(r.metricsUpdatedAt ?? null);
+        setEventsUpdatedAt(r.eventsUpdatedAt ?? null);
         setError('');
       })
       .catch((e) => setError((e as Error).message))
@@ -314,7 +327,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
   };
 
   const removeSelected = () => {
-    ask(`Excluir ${selected.size} linha(s) de métrica?`, async () => {
+    ask(`Excluir ${selected.size} ${selected.size === 1 ? 'linha' : 'linhas'} de métrica?`, async () => {
       try {
         await api.deletePlatformRows([...selected]);
         load();
@@ -370,6 +383,10 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
 
   return (
     <div>
+      <PageHead
+        title={PLATFORM_LABEL[platform] ?? platform}
+        subtitle={platform === 'meta' ? 'Resultado dos anúncios no Facebook e Instagram, por campanha, conjunto e anúncio.' : undefined}
+      />
       {confirmNode}
       {error && <ErrorBox message={error} onClose={() => setError('')} />}
       {info && (
@@ -382,7 +399,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
       )}
       <Card
         title={PLATFORM_LABEL[platform] ?? platform}
-        subtitle="Linhas ordenadas por lucro. O gasto é somado por nível — sem dupla contagem."
+        subtitle="Ordenado por lucro. Gasto e cliques vêm da sincronização; IC e vendas, do pixel e do webhook."
         actions={
           // A Meta NÃO tem gasto manual: o gasto vem somente do sync automático
           // do Gerenciador. TikTok/Kwai não têm conexão automática, então o
@@ -412,28 +429,28 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
           <>
             <p className="muted" style={{ marginTop: 8 }}>
               {lastSync
-                ? `Atualizado ${relTime(lastSync)}`
-                : 'Nunca sincronizado — conecte o Meta Ads em Integrações para trazer as campanhas do gerenciador.'}
+                ? `Gasto e cliques sincronizados ${relTime(lastSync)}${metricsUpdatedAt ? ` · última linha do período registrada ${relTime(metricsUpdatedAt)}` : ''}${eventsUpdatedAt ? ` · último evento do pixel ${relTime(eventsUpdatedAt)}` : ''}.`
+                : 'Nunca sincronizado — conecte o Meta Ads em Integrações para trazer as campanhas do Gerenciador de Anúncios.'}
             </p>
             {connLoaded && !conn && (
               <div className="row" style={{ margin: '8px 0' }}>
                 <Btn variant="primary" onClick={() => (window.location.href = '/api/meta/oauth/start')}>
                   Conectar com o Facebook
                 </Btn>
-                <span className="muted">Conecte seu perfil para trazer as campanhas do gerenciador.</span>
+                <span className="muted">Conecte seu perfil para trazer as campanhas do Gerenciador de Anúncios.</span>
               </div>
             )}
             {conn && enabledAccounts === 0 && (
               <div className="empty-account-box">
                 <strong>Nenhuma conta de anúncio ligada.</strong> Por padrão, nada aparece aqui —
-                ligue a chavinha da conta que você quer trabalhar em{' '}
+                ligue o interruptor da conta que você quer trabalhar em{' '}
                 <strong>Integrações → Anúncios</strong> e só campanhas, conjuntos e anúncios dela
-                vão aparecer, ativados ou pausados, como na UTMify.
+                vão aparecer, ativados ou pausados.
               </div>
             )}
             {untracked > 0 && (
               <div className="warn-box">
-                {untracked} venda(s) aprovada(s) sem UTM de campanha — não dá para saber de qual
+                {untracked} {untracked === 1 ? 'venda aprovada' : 'vendas aprovadas'} sem UTM de campanha — não dá para saber de qual
                 anúncio vieram. Confira se o script de UTMs está na página de vendas.
               </div>
             )}
@@ -444,7 +461,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                 <input value={nameFilter} onChange={(e) => setNameFilter(e.target.value)} placeholder="Buscar…" />
               </label>
               <label className="field">
-                <span className="field-label">Status da Campanha</span>
+                <span className="field-label">Status</span>
                 <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                   <option value="qualquer">Qualquer</option>
                   <option value="ativo">Ativa</option>
@@ -454,7 +471,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
               <label className="field">
                 <span className="field-label">Conta de Anúncio</span>
                 <select value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
-                  <option value="">Todas</option>
+                  <option value="">Qualquer</option>
                   {accountOptions.map((a) => (
                     <option key={a} value={a}>{a}</option>
                   ))}
@@ -463,7 +480,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
               <label className="field">
                 <span className="field-label">Produto</span>
                 <select value={productFilter} onChange={(e) => setProductFilter(e.target.value)}>
-                  <option value="">Todos</option>
+                  <option value="">Qualquer</option>
                   {productOptions.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
@@ -474,7 +491,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
         )}
         {selected.size > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
-            <span className="muted">{selected.size} selecionada(s)</span>
+            <span className="muted">{selected.size} {selected.size === 1 ? 'selecionada' : 'selecionadas'}</span>
             {level !== 'account' && <Btn onClick={() => bulk('ativar')}>Ativar</Btn>}
             {level !== 'account' && <Btn onClick={() => bulk('pausar')}>Pausar</Btn>}
             {(level === 'campaign' || level === 'adset') && (
@@ -501,8 +518,8 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
           <Empty>
             {platform === 'meta'
               ? enabledAccounts === 0
-                ? 'Nenhuma conta ligada — tabela vazia, Totais zerados. Ligue a chavinha da conta em Integrações → Anúncios.'
-                : 'Nenhuma linha neste nível/período para a(s) conta(s) ligada(s).'
+                ? 'Nenhuma conta ligada — tabela vazia, Totais zerados. Ligue o interruptor da conta em Integrações → Anúncios.'
+                : 'Nenhuma linha neste nível/período para as contas ligadas.'
               : `${PLATFORM_LABEL[platform] ?? platform} não conectado — tabela vazia, Totais zerados. Cadastre um gasto manual ou importe vendas com UTMs.`}
           </Empty>
         ) : platform === 'meta' ? (
@@ -522,7 +539,6 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                     {(level === 'campaign' || level === 'adset') && <th className="num" title="Orçamento diário na Meta — clique para editar">ORÇAMENTO</th>}
                     <th>ÚLT. ATUALIZAÇÃO</th>
                     {cols.map(c => sortTh(COLDEF[c].label, COLDEF[c].key))}
-                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -547,7 +563,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                           />
                         </span>
                       </td>
-                      <td>{level==='ad' ? <><span aria-hidden>🖼 </span>{levelName(r)}</> : (
+                      <td>{level==='ad' ? <>{levelName(r)}</> : (
                         <button type="button" className="link-btn" title={`Ver ${level === 'account' ? 'campanhas' : level === 'campaign' ? 'conjuntos' : 'anúncios'} de ${levelName(r)}`} onClick={() => drillDown(r)}>{levelName(r)}</button>
                       )}{r.metaId && <div className="muted" style={{fontSize:11}}>ID {r.metaId}</div>}</td>
                       {(level === 'adset' || level === 'ad') && <td>{r.campaignName}</td>}
@@ -573,7 +589,6 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                       )}
                       <td className="muted">{r.updatedAt ? relTime(r.updatedAt) : '—'}</td>
                       {cols.map(c => <td key={c} className="num">{COLDEF[c].cell(r)}</td>)}
-                      <td><button className="gear-btn" title="Personalizar colunas" onClick={() => { setDraftCols(cols); setShowCols(true); }}>⚙</button></td>
                     </tr>
                   ))}
                 </tbody>
@@ -581,18 +596,19 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                   <tr>
                     <td colSpan={3 + ((level==='adset'||level==='ad')?1:0) + (level==='ad'?1:0) + ((level==='campaign'||level==='adset')?1:0) + 1}><strong>Totais</strong></td>
                     {cols.map(c => <td key={c} className="num"><strong>{COLDEF[c].total()}</strong></td>)}
-                    <td></td>
                   </tr>
                 </tfoot>
               </table>
             </div>
-            <div className="pagination">
-              <span>
-                {sorted.length === 0 ? '0' : `${page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, sorted.length)}`} de {fmtInt(sorted.length)}
-              </span>
-              <Btn disabled={page === 0} onClick={() => setPage(page - 1)}>‹ Anterior</Btn>
-              <Btn disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Próxima ›</Btn>
-            </div>
+            {totalPages > 1 && (
+              <div className="pagination">
+                <span>
+                  {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, sorted.length)} de {fmtInt(sorted.length)}
+                </span>
+                <Btn disabled={page === 0} onClick={() => setPage(page - 1)}>‹ Anterior</Btn>
+                <Btn disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>Próxima ›</Btn>
+              </div>
+            )}
           </>
         ) : (
           <div className="table-wrap">
@@ -627,7 +643,7 @@ export default function Plataforma({ platform, from, to, refreshKey, onPeriod, o
                     </td>
                     <td>{r.name}</td>
                     <td>
-                      <Badge tone={r.status === 'ativo' ? 'good' : 'muted'}>{r.status}</Badge>
+                      <Badge tone={r.status === 'ativo' ? 'good' : 'muted'}>{r.status === 'ativo' ? 'Ativa' : r.status === 'pausado' ? 'Pausada' : r.status}</Badge>
                     </td>
                     <td className="num">{fmtBRL(r.spendCents)}</td>
                     <td className="num">{fmtInt(r.salesApproved)}</td>

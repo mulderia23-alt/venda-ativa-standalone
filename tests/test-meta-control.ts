@@ -419,6 +419,9 @@ const log2 = (await callApi('GET', '/api/meta/action-log', undefined, session)).
 check('log registra erro da não-confirmação', log2.some((l: any) => l.metaId === '9006' && l.status === 'erro'));
 
 // Orçamento em conta USD: digita BRL, Meta recebe USD (cotação 5 no mock).
+await db.insert(schema.adAccounts).values({
+  platform: 'meta', source: 'meta', accountId: 'act_777', name: 'BM2', enabled: true
+}).onConflictDoNothing();
 const [usdRow] = await db.insert(schema.campaignMetrics).values({
   platform: 'meta', level: 'campaign', accountName: 'BM2', campaignName: 'campanha-usd',
   date: today, status: 'ativo', metaId: '9010', metaAccountId: 'act_777', effectiveStatus: 'ACTIVE',

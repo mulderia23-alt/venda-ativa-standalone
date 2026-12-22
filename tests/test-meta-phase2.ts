@@ -65,10 +65,10 @@ await db.insert(schema.adAccounts).values([
   { platform: 'meta', name: 'Conta A', accountId: 'act_111', status: 'conectada', source: 'meta', enabled: true, metaStatus: 'Ativa' }
 ] as any);
 await db.insert(schema.campaignMetrics).values([
-  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-07'), status: 'ativo', spendCents: 8000, budgetCents: 5000, impressions: 4000, clicks: 80, initiateCheckout: 8 },
-  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-08'), status: 'ativo', spendCents: 9000, budgetCents: 5000, impressions: 4500, clicks: 90, initiateCheckout: 9 },
-  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'salmos', date: day('2026-12-07'), status: 'pausado', spendCents: 2000, budgetCents: 20000, impressions: 1000, clicks: 20, initiateCheckout: 2 },
-  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'salmos', date: day('2026-12-08'), status: 'pausado', spendCents: 3000, budgetCents: 20000, impressions: 1500, clicks: 30, initiateCheckout: 3 },
+  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-07'), status: 'ativo', spendCents: 8000, budgetCents: 5000, impressions: 4000, clicks: 80, initiateCheckout: 0 },
+  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'galinheiro', date: day('2026-12-08'), status: 'ativo', spendCents: 9000, budgetCents: 5000, impressions: 4500, clicks: 90, initiateCheckout: 0 },
+  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'salmos', date: day('2026-12-07'), status: 'pausado', spendCents: 2000, budgetCents: 20000, impressions: 1000, clicks: 20, initiateCheckout: 0 },
+  { platform: 'meta', level: 'campaign', accountName: 'Conta A', campaignName: 'salmos', date: day('2026-12-08'), status: 'pausado', spendCents: 3000, budgetCents: 20000, impressions: 1500, clicks: 30, initiateCheckout: 0 },
   { platform: 'meta', level: 'account', accountName: 'Conta A', campaignName: '', date: day('2026-12-07'), status: 'ativo', spendCents: 10000, budgetCents: 0, impressions: 5000, clicks: 100, initiateCheckout: 0 },
   { platform: 'meta', level: 'account', accountName: 'Conta A', campaignName: '', date: day('2026-12-08'), status: 'ativo', spendCents: 12000, budgetCents: 0, impressions: 6000, clicks: 120, initiateCheckout: 0 }
 ]);
@@ -105,21 +105,24 @@ await db.insert(schema.orders).values([
   mkOrder({ externalId: 'pay-c1', status: 'chargeback', createdAt: new Date('2026-12-07T13:00:00-03:00') })
 ]);
 
-// Eventos do pixel: 100 PageView, 80 ViewContent, 5 IC, 4 Purchase, 0 AddToCart.
+// Eventos do pixel: 100 PageView, 80 ViewContent, 22 IC (17 galinheiro +
+// 5 salmos, fonte única do IC na Meta), 4 Purchase, 0 AddToCart.
 // (A página não tem carrinho — o funil NÃO pode zerar IC/Purchase por isso.)
-async function addEvents(name: string, n: number) {
+async function addEvents(name: string, n: number, utmCampaign = '') {
   for (let i = 0; i < n; i++) {
     await db.insert(schema.pixelEvents).values({
       eventName: name,
       occurredAt: new Date('2026-12-07T12:00:00-03:00'),
       status: 'ok',
-      detail: 'teste fase 2'
+      detail: 'teste fase 2',
+      utmCampaign
     });
   }
 }
 await addEvents('PageView', 100);
 await addEvents('ViewContent', 80);
-await addEvents('InitiateCheckout', 5);
+await addEvents('InitiateCheckout', 17, 'galinheiro');
+await addEvents('InitiateCheckout', 5, 'salmos');
 await addEvents('Purchase', 4);
 
 // ---------------------------------------------------------- unidade
@@ -181,14 +184,14 @@ const sum = await callApi('GET', '/api/summary?from=2026-12-07&to=2026-12-08', u
 check('summary 200', sum.status === 200, `status=${sum.status}`);
 check(
   'funil do pixel NÃO trava: Purchase 4 mesmo com AddToCart 0',
-  sum.json?.funnel?.purchase === 4 && sum.json?.funnel?.initiateCheckout === 5 && sum.json?.funnel?.pageView === 100,
+  sum.json?.funnel?.purchase === 4 && sum.json?.funnel?.initiateCheckout === 22 && sum.json?.funnel?.pageView === 100,
   JSON.stringify(sum.json?.funnel)
 );
 check(
-  'funil Meta: cliques 220 → PV 100 → IC 5 → Inic. 9 → Apr. 6 (Inic. > ICs)',
+  'funil Meta: cliques 220 → PV 100 → IC 22 → Inic. 9 → Apr. 6',
   sum.json?.metaFunnel?.clicks === 220 &&
     sum.json?.metaFunnel?.pageView === 100 &&
-    sum.json?.metaFunnel?.initiateCheckout === 5 &&
+    sum.json?.metaFunnel?.initiateCheckout === 22 &&
     sum.json?.metaFunnel?.ordersCreated === 9 &&
     sum.json?.metaFunnel?.ordersApproved === 6,
   JSON.stringify(sum.json?.metaFunnel)

@@ -7,9 +7,14 @@ export interface PurchaseEventInput {
   accessToken: string; // já resolvido (pixel ou env); vazio = não envia
   eventId: string; // id do pagamento — deduplicação na Meta
   valueBrl?: number; // valor em reais (opcional: 'não enviar')
+  currency?: string; // moeda do valor (padrão BRL)
+  contentName?: string;
+  contentType?: string;
+  numItems?: number;
   testEventCode?: string;
   email?: string;
   phone?: string;
+  countryIso?: string;
   fbc?: string;
   fbp?: string;
   ip?: string;
@@ -28,6 +33,52 @@ function sha256(value: string): string {
   return createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
 }
 
+// fbc/fbp só entram no formato que a Meta aceita (fb.<subdomain>.<ts>.<...>).
+// Valor fora do formato era uma das causas do HTTP 400 recorrente: melhor
+// omitir o campo do que derrubar o evento inteiro.
+export function validFbc(value?: string): string | undefined {
+  const v = String(value ?? '').trim();
+  return /^fb\.\d+\.\d+\..+/.test(v) ? v : undefined;
+}
+export function validFbp(value?: string): string | undefined {
+  const v = String(value ?? '').trim();
+  return /^fb\.\d+\.\d+\.\d+$/.test(v) ? v : undefined;
+}
+
+// Telefone para hash: a Meta exige código do país. Com país conhecido,
+// número nacional ganha o DDI certo (PT 351, IT 39, BR 55...). Sem país,
+// só aceita número já internacional reconhecível — 10 dígitos ambíguos
+// (pode ser IT) são omitidos: hash errado é pior que ausência.
+const DIAL: Record<string, string> = {
+  BR: '55', PT: '351', IT: '39', ES: '34', FR: '33', US: '1', MX: '52', AR: '54', CO: '57', CL: '56', PE: '51'
+};
+export function phoneForHash(phone?: string, countryIso?: string): string | undefined {
+  const raw = String(phone ?? '').trim();
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return undefined;
+  const dial = DIAL[String(countryIso ?? '').trim().toUpperCase()];
+  if (dial) {
+    if (digits.startsWith(dial) && digits.length > dial.length + 8) {
+      // já internacional
+    } else {
+      digits = digits.replace(/^0+/, '');
+      digits = `${dial}${digits}`;
+    }
+    return digits.length >= 11 && digits.length <= 15 ? digits : undefined;
+  }
+  if (raw.startsWith('+')) {
+    return digits.length >= 11 && digits.length <= 15 ? digits : undefined;
+  }
+  // BR nacional inequívoco: DDD + 9 + 8 dígitos (11) ou DDD + fixo (10,
+  // terceiro dígito 2-5). 10 dígitos começando com 3xx é celular italiano
+  // sem DDI: omite em vez de carimbar 55.
+  if (/^[1-9]\d9\d{8}$/.test(digits)) return `55${digits}`;
+  if (/^[1-9]\d[245]\d{7}$/.test(digits)) return `55${digits}`; // terceiro dígito 3 é ambíguo com celular IT
+  if (/^55[1-9]\d9?\d{8}$/.test(digits)) return digits;
+  if (/^351\d{9}$/.test(digits) || /^39\d{9,10}$/.test(digits)) return digits;
+  return undefined;
+}
+
 export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<CapiResult> {
   if (!input.accessToken) {
     return { sent: false, reason: 'sem token da Conversions API (META_CAPI_TOKEN não configurado)' };
@@ -36,26 +87,53 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
     return { sent: false, reason: 'pixel sem ID configurado' };
   }
   const userData: Record<string, unknown> = {};
-  if (input.email) userData.em = [sha256(input.email)];
-  if (input.phone) userData.ph = [sha256(input.phone.replace(/\D/g, ''))];
-  if (input.fbc) userData.fbc = input.fbc;
-  if (input.fbp) userData.fbp = input.fbp;
+  const email = String(input.email ?? '').trim().toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) userData.em = [sha256(email)];
+  const phone = phoneForHash(input.phone, input.countryIso);
+  if (phone) userData.ph = [sha256(phone)];
+  const fbc = validFbc(input.fbc);
+  if (fbc) userData.fbc = fbc;
+  const fbp = validFbp(input.fbp);
+  if (fbp) userData.fbp = fbp;
   if (input.ip) userData.client_ip_address = input.ip;
   if (input.userAgent) userData.client_user_agent = input.userAgent;
+  if (Object.keys(userData).length === 0) {
+    return {
+      sent: false,
+      reason: 'sem dado de usuário válido para a Conversions API (e-mail, telefone, fbc/fbp, IP ou navegador)'
+    };
+  }
 
-  const body: Record<string, unknown> = {
-    data: [
-      {
-        event_name: input.eventName || 'Purchase',
-        event_time: Math.floor(Date.now() / 1000),
-        event_id: input.eventId,
-        event_source_url: input.eventSourceUrl || undefined,
-        action_source: 'website',
-        user_data: userData,
-        custom_data: input.valueBrl == null ? { currency: 'BRL' } : { currency: 'BRL', value: input.valueBrl }
-      }
-    ]
+  const eventName = input.eventName || 'Purchase';
+  // custom_data só com valor de verdade: mandar {currency} sem value em
+  // PageView/ViewContent/IC derrubava o evento com HTTP 400. Sem valor,
+  // o evento vai limpo (content_name quando houver).
+  const customData: Record<string, unknown> = {};
+  if (input.valueBrl != null && Number.isFinite(input.valueBrl) && input.valueBrl > 0) {
+    customData.value = Math.round(input.valueBrl * 100) / 100;
+    customData.currency = input.currency || 'BRL';
+  }
+  if (input.contentName) customData.content_name = input.contentName;
+  // content_type/num_items só acompanham valor: custom_data parcial sem
+  // value/currency não está provado que a Meta aceita (400 recorrente).
+  if (customData.value != null) {
+    customData.content_type = input.contentType || 'product';
+    if (input.numItems != null && input.numItems > 0) customData.num_items = input.numItems;
+  }
+
+  const event: Record<string, unknown> = {
+    event_name: eventName,
+    event_time: Math.floor(Date.now() / 1000),
+    event_id: input.eventId,
+    action_source: 'website',
+    user_data: userData
   };
+  if (input.eventSourceUrl && /^https?:\/\//i.test(input.eventSourceUrl)) {
+    event.event_source_url = input.eventSourceUrl;
+  }
+  if (Object.keys(customData).length > 0) event.custom_data = customData;
+
+  const body: Record<string, unknown> = { data: [event] };
   const testCode = input.testEventCode || process.env.META_TEST_EVENT_CODE;
   if (testCode) body.test_event_code = testCode;
 
@@ -66,9 +144,21 @@ export async function sendPurchaseToMeta(input: PurchaseEventInput): Promise<Cap
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    const json = await res.json().catch(() => null);
+    const json = (await res.json().catch(() => null)) as
+      | { error?: { message?: string; code?: number; error_subcode?: number; fbtrace_id?: string } }
+      | null;
     if (!res.ok) {
-      return { sent: false, reason: `Meta respondeu HTTP ${res.status}`, metaResponse: json };
+      // Guarda a causa que a Meta devolveu (sem token) — "HTTP 400" seco
+      // não permitia diagnosticar nada na tela de Eventos.
+      const err = json?.error;
+      const parts = [
+        `Meta respondeu HTTP ${res.status}`,
+        err?.message ? String(err.message).slice(0, 240) : '',
+        err?.code != null ? `código ${err.code}` : '',
+        err?.error_subcode != null ? `subcódigo ${err.error_subcode}` : '',
+        err?.fbtrace_id ? `fbtrace ${err.fbtrace_id}` : ''
+      ].filter(Boolean);
+      return { sent: false, reason: parts.join(' · '), metaResponse: json };
     }
     return { sent: true, reason: 'ok', metaResponse: json };
   } catch (e) {

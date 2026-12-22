@@ -2,7 +2,7 @@ import { Card, Badge } from '../components/ui';
 
 export default function Assinatura() {
   return (
-    <Card title="Assinatura" subtitle="O Venda Ativa é seu — não há mensalidade. Esta tela mostra o uso do seu deploy.">
+    <Card title="Assinatura" subtitle="O Venda Ativa é seu — não há mensalidade. Esta tela mostra o uso do seu painel.">
       <p>
         Plano: <Badge tone="good">Profissional (próprio)</Badge>
       </p>

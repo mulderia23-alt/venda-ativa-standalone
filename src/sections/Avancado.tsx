@@ -82,16 +82,13 @@ export default function Avancado() {
         )}
       </Card>
 
-      <Card title="Sobre este deploy">
+      <Card title="Sobre este painel">
         <p className="muted">
-          App standalone do Venda Ativa, hospedado na Vercel com banco Neon (Postgres). O webhook da Wiapy
+          Painel Venda Ativa, hospedado na Vercel com banco Neon (Postgres). O webhook da Wiapy
           chega em <span className="mono">/api/webhooks/wiapy</span> neste mesmo domínio. Código-fonte e
-          instruções de deploy estão no README do repositório.
+          instruções técnicas estão no README do repositório.
         </p>
       </Card>
-      <Field label="" hint="">
-        <span />
-      </Field>
     </div>
   );
 }

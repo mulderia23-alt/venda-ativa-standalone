@@ -176,19 +176,51 @@ export function periodRange(id: string): [string, string] | null {
     default: return null;
   }
 }
+export function presetForRange(from: string, to: string): string {
+  for (const p of PERIODS) {
+    if (p.id === 'custom') continue;
+    const r = periodRange(p.id);
+    if (r && r[0] === from && r[1] === to) return p.id;
+  }
+  return 'custom';
+}
+
+// Seletor controlado: o rótulo deriva de from/to (estado global do App),
+// então trocar de tela nunca mostra "Hoje" com números de outro período.
 export function PeriodFilter({ from, to, onPeriod }: { from: string; to: string; onPeriod?: (f: string, t: string) => void }) {
-  const [sel, setSel] = useState('hoje');
+  const [custom, setCustom] = useState(false);
+  const derived = presetForRange(from, to);
+  const sel = custom || derived === 'custom' ? 'custom' : derived;
+  const invalid = sel === 'custom' && from > to;
   return (
-    <label className="field"><span className="field-label">Período de Visualização</span>
-      <span className="row">
-        <select value={sel} onChange={(e) => { setSel(e.target.value); const r = periodRange(e.target.value); if (r) onPeriod?.(r[0], r[1]); }}>
+    <label className="field period-field"><span className="field-label">Período de Visualização</span>
+      <span className="row period-row">
+        <select value={sel} onChange={(e) => {
+          if (e.target.value === 'custom') { setCustom(true); return; }
+          setCustom(false);
+          const r = periodRange(e.target.value);
+          if (r) onPeriod?.(r[0], r[1]);
+        }}>
           {PERIODS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
         {sel === 'custom' && <>
-          <input type="date" value={from} onChange={(e) => onPeriod?.(e.target.value, to)} aria-label="De" />
-          <input type="date" value={to} onChange={(e) => onPeriod?.(from, e.target.value)} aria-label="Até" />
+          <input type="date" value={from} max={to} onChange={(e) => { if (e.target.value && e.target.value <= to) onPeriod?.(e.target.value, to); }} aria-label="De" />
+          <input type="date" value={to} min={from} onChange={(e) => { if (e.target.value && e.target.value >= from) onPeriod?.(from, e.target.value); }} aria-label="Até" />
         </>}
       </span>
+      {invalid && <span className="field-hint">A data inicial precisa ser anterior à final.</span>}
     </label>
+  );
+}
+
+export function PageHead({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
+  return (
+    <div className="page-head">
+      <div>
+        <h1>{title}</h1>
+        {subtitle && <p className="muted">{subtitle}</p>}
+      </div>
+      {actions && <div className="row">{actions}</div>}
+    </div>
   );
 }

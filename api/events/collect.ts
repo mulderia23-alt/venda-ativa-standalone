@@ -12,6 +12,7 @@ import { and, eq, gte } from 'drizzle-orm';
 import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { sendPurchaseToMeta } from '../../server/lib/capi.js';
+import { isBotUserAgent, isTestEvent } from '../../server/lib/realData.js';
 
 const ALLOWED = new Set(['PageView', 'ViewContent', 'InitiateCheckout', 'AddToCart', 'Lead']);
 const DEDUP_MINUTES = 30;
@@ -66,6 +67,19 @@ export default async function handler(req: any, res: any): Promise<void> {
     }
     const visitorId = str(body.visitorId, 80);
     const now = new Date();
+    const utmsEarly = (body.utms ?? {}) as Record<string, unknown>;
+    const urlEarly = str(body.url, 500);
+    const userAgentEarly = str(req.headers['user-agent'], 300);
+    // Robô/preview e tráfego de teste não são visita nem IC de comprador:
+    // não gravam evento real (era parte do IC inflado vs cliques).
+    if (isBotUserAgent(userAgentEarly)) {
+      sendJson(res, 200, { ok: true, ignored: 'robô/preview' });
+      return;
+    }
+    if (isTestEvent({ utmSource: str(utmsEarly.utm_source, 200), url: urlEarly })) {
+      sendJson(res, 200, { ok: true, ignored: 'tráfego de teste' });
+      return;
+    }
     if (visitorId) {
       const since = new Date(now.getTime() - DEDUP_MINUTES * 60 * 1000);
       const recent = await db
@@ -89,9 +103,40 @@ export default async function handler(req: any, res: any): Promise<void> {
     const ip = str(Array.isArray(ipHeader) ? ipHeader[0] : ipHeader, 80).split(',')[0].trim();
     const userAgent = str(req.headers['user-agent'], 300);
     const url = str(body.url, 500);
+    if (
+      (event === 'InitiateCheckout' || event === 'AddToCart' || event === 'Lead') &&
+      ip &&
+      userAgent
+    ) {
+      const since = new Date(now.getTime() - DEDUP_MINUTES * 60 * 1000);
+      const recent = await db
+        .select()
+        .from(schema.pixelEvents)
+        .where(
+          and(
+            eq(schema.pixelEvents.ip, ip),
+            eq(schema.pixelEvents.userAgent, userAgent),
+            eq(schema.pixelEvents.eventName, event),
+            gte(schema.pixelEvents.occurredAt, since)
+          )
+        );
+      const samePage = (u: string) => (u || '').split('#')[0] === url.split('#')[0];
+      if (
+        recent.some(
+          (r) =>
+            (pixel ? r.pixelRefId === pixel.id : true) &&
+            samePage(r.url) &&
+            (r.utmContent || '') === str(utms.utm_content, 300) &&
+            (r.utmCampaign || '') === str(utms.utm_campaign, 300)
+        )
+      ) {
+        sendJson(res, 200, { ok: true, deduped: true });
+        return;
+      }
+    }
     const eventId = str(body.eventId, 120) || `${event.toLowerCase()}-${visitorId}-${now.getTime()}`;
 
-    let detail = url ? `pagina de vendas · ${url}` : 'pagina de vendas';
+    let detail = url ? `página de vendas · ${url}` : 'página de vendas';
     let status: 'ok' | 'erro' = 'ok';
     if (pixel && pixel.platform === 'meta' && pixel.pixelId) {
       const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
@@ -106,7 +151,15 @@ export default async function handler(req: any, res: any): Promise<void> {
           fbp: str(body.fbp, 200) || undefined,
           ip: pixel.ipMode === 'nao_enviar' ? undefined : ip || undefined,
           userAgent: userAgent || undefined,
-          eventSourceUrl: url || undefined
+          eventSourceUrl: url || undefined,
+          valueBrl:
+            pixel.valueCents > 0 &&
+            (event === 'ViewContent' || event === 'InitiateCheckout' || event === 'AddToCart')
+              ? pixel.valueCents / 100
+              : undefined,
+          currency: pixel.currency || 'BRL',
+          contentName: pixel.contentName || undefined,
+          numItems: event === 'InitiateCheckout' ? 1 : undefined
         });
         detail = result.sent ? `Conversions API · ${url}` : `CAPI: ${result.reason} · ${url}`;
         if (!result.sent) status = 'erro';

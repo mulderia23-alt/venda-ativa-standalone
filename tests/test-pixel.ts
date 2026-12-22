@@ -31,6 +31,18 @@ async function call(method: string, url: string, body?: unknown, cookie = '') {
 const login = await call('POST', '/api/auth/login', { email: process.env.ADMIN_EMAIL, password: process.env.DASHBOARD_PASSWORD });
 const cookie = String(login.headers['Set-Cookie'] ?? '').split(';')[0];
 check('login', login.status === 200);
+// Conta ligada + campanha sincronizada: é o escopo que faz Pedidos/Eventos
+// mostrarem a venda atribuída (chavinha por conta, padrão vazio).
+await db.insert(schema.adAccounts).values({
+  platform: 'meta', name: 'Conta Kit', accountId: 'act_999', status: 'conectada',
+  source: 'meta', enabled: true, metaStatus: 'Ativa'
+} as any);
+await db.insert(schema.campaignMetrics).values({
+  platform: 'meta', level: 'campaign', accountName: 'Conta Kit',
+  campaignName: 'Campanha Kit', metaId: '123', metaAccountId: 'act_999',
+  date: new Date(), status: 'ativo', spendCents: 0, budgetCents: 0,
+  impressions: 0, clicks: 0, initiateCheckout: 0
+} as any);
 
 // Correção do Marcos 21:14: nenhum pixel do Trauma é criado/instalado.
 const seeded = await db.select().from(schema.pixels);

@@ -186,12 +186,12 @@ const wPayloadTok = await hotmartCall({ ...payloadPt('PURCHASE_APPROVED', 'HP-PT
 check('hottok no payload aceito', wPayloadTok.status === 200 && wPayloadTok.json.ok === true);
 await db.update(schema.webhooks).set({ token: 'hottok-teste' }).where(eq(schema.webhooks.id, hookPt.id));
 
-// Teste marcado isDemo não polui métricas
+// Venda de teste não é registrada (regra 22/12: só venda real no painel)
 const testPayload = payloadPt('PURCHASE_APPROVED', 'TESTE-HOTMART-1');
 testPayload.data.buyer.email = 'teste@teste.venda-ativa';
 await hotmartCall(testPayload, { 'x-hotmart-hottok': 'hottok-teste' });
 const oTest = (await db.select().from(schema.orders)).find((o: any) => o.externalId === 'TESTE-HOTMART-1');
-check('payload de teste marcado isDemo', oTest?.isDemo === true);
+check('payload de teste não registra pedido', oTest === undefined);
 
 console.log(failures ? `\n${failures} FALHA(S)` : '\nTODOS OS TESTES PASSARAM');
 process.exit(failures ? 1 : 0);

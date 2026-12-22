@@ -230,7 +230,7 @@ export const api = {
       enabledAccounts: Array<{name:string;accountId:string}>;
     }>(`/api/summary?from=${from}&to=${to}${Object.entries(f).filter(([,v])=>v).map(([k,v])=>`&${k}=${encodeURIComponent(v)}`).join('')}`),
   orders: (from: string, to: string, extra = '') =>
-    get<{ ok: boolean; orders: Order[] }>(`/api/orders?from=${from}&to=${to}${extra}`),
+    get<{ ok: boolean; orders: Order[]; total: number; limit: number; offset: number; hasEnabledAccount: boolean; totals: { approvedCount: number; grossCents: number; netCents: number; pendingCount: number; pendingCents: number } }>(`/api/orders?from=${from}&to=${to}${extra}`),
   addOrder: (body: Record<string, unknown>) => post('/api/orders', body),
   deleteOrder: (id: number) => del(`/api/orders/${id}`),
   importOrders: (csv: string) => post<{ ok: boolean; imported: number; skipped: number }>('/api/orders/import', { csv }),
@@ -241,6 +241,10 @@ export const api = {
       untrackedSales: number;
       pageViews: number;
       campaignProducts: Record<string, string>;
+      funnelInitiateCheckout: number;
+      rowsInitiateCheckout: number;
+      metricsUpdatedAt: string | null;
+      eventsUpdatedAt: string | null;
       hasEnabledAccount: boolean;
       connectedAccounts: number;
       enabledAccounts: Array<{name:string;accountId:string}>;
@@ -283,7 +287,7 @@ export const api = {
     get<{
       ok: boolean;
       groupBy: string;
-      rows: Array<{ name: string; sales: number; grossCents: number; netCents: number; spendCents: number; clicks: number; roas: number | null; cpaCents: number | null; profitCents: number }>;
+      rows: Array<{ name: string; sales: number; grossCents: number; netCents: number; spendCents: number; clicks: number; initiateCheckout: number; pageViews: number; roas: number | null; cpaCents: number | null; profitCents: number }>;
     }>(`/api/utms?groupBy=${groupBy}&from=${from}&to=${to}`),
   integrations: () =>
     get<{
@@ -298,7 +302,6 @@ export const api = {
   deleteAdAccount: (id: number) => del(`/api/ad-accounts/${id}`),
   saveWebhook: (body: Record<string, unknown>) => post('/api/webhooks', body),
   deleteWebhook: (id: number) => del(`/api/webhooks/${id}`),
-  testWebhook: (id: number) => post(`/api/webhooks/${id}/test`),
   pixels: () => get<{ ok: boolean; pixels: Pixel[] }>('/api/pixels'),
   savePixel: (body: Record<string, unknown>) => post<{ ok: boolean; pixel: Pixel; snippet: string; utmScript: string }>('/api/pixels', body),
   togglePixel: (id: number, enabled: boolean) => post(`/api/pixels/${id}/toggle`, { enabled }),
@@ -345,7 +348,7 @@ export const api = {
       hourly: boolean;
       rows: Array<{ label: string; sales: number; grossCents: number; netCents: number; spendCents: number; expensesCents: number; profitCents: number; roas: number | null }>;
     }>(`/api/report?from=${from}&to=${to}`),
-  events: (from: string, to: string) =>
+  events: (from: string, to: string, extra = '') =>
     get<{
       ok: boolean;
       funnel: Funnel;
@@ -353,8 +356,13 @@ export const api = {
       okCount: number;
       erroCount: number;
       events: Array<{ id: number; eventName: string; occurredAt: string; status: string; detail: string; url?: string; utmSource?: string; utmMedium?: string; utmCampaign?: string; utmContent?: string; utmTerm?: string; visitorId?: string }>;
+      filteredTotal: number;
+      limit: number;
+      offset: number;
       webhookEvents: Array<{ id: number; platform: string; eventLabel: string; status: string; receivedAt: string }>;
-    }>(`/api/events?from=${from}&to=${to}`),
+      webhookTotal: number;
+      hasEnabledAccount: boolean;
+    }>(`/api/events?from=${from}&to=${to}${extra}`),
   notifications: () =>
     get<{ ok: boolean; notifications: { salesApproved: boolean; salesPending: boolean; reportTimes: string } | null }>('/api/notifications'),
   saveNotifications: (body: Record<string, unknown>) => post('/api/notifications', body),
@@ -365,6 +373,4 @@ export const api = {
   saveDashboard: (body: Record<string, unknown>) => post('/api/dashboards', body),
   deleteDashboard: (id: number) => del(`/api/dashboards/${id}`),
   moveDashboard: (id: number, direction: 'up' | 'down') => post(`/api/dashboards/${id}/move`, { direction }),
-  seedDemo: () => post<{ ok: boolean; seeded: boolean }>('/api/seed-demo'),
-  clearDemo: () => post('/api/clear-demo')
 };

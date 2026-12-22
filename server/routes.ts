@@ -3,6 +3,7 @@
 // O webhook da Wiapy é uma função separada (api/webhooks/wiapy.ts) e é público.
 import { and, asc, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { getDb, seedIfEmpty, type DB } from './db/client.js';
+import { isRealEvent, isRealOrder, isTestOrder } from './lib/realData.js';
 import * as schema from './db/schema.js';
 import { enrichOrder, summarize, campaignMetrics as calcCampaignMetrics, metaFunnel, hourDistribution } from './lib/metrics.js';
 import {
@@ -89,6 +90,7 @@ async function periodSpend(
     .where(and(gte(schema.campaignMetrics.date, from), lte(schema.campaignMetrics.date, to)));
   const rows = all.filter(
     (r) =>
+      !r.isDemo &&
       (!account || r.accountName === account) &&
       (!platform || r.platform === platform) &&
       (!rowFilter || rowFilter(r))
@@ -153,6 +155,30 @@ async function metaAccountScope(db: DB) {
     orderInScope,
     campaignKeys
   };
+}
+
+// Fonte única de eventos reais no escopo da conta ligada: Resumo, Eventos
+// e aba Meta contam IC/PageView daqui, no mesmo período — é o que faz os
+// números coexistirem entre telas. Teste/demonstração fora; sem conta
+// ligada, vazio (regra da chavinha). Evento sem utm_campaign entra com
+// alguma conta ligada e sem filtro de conta (linha "sem UTM" na Meta),
+// igual à venda sem UTM; atribuído a conta desligada nunca aparece.
+type MetaScope = Awaited<ReturnType<typeof metaAccountScope>>;
+async function scopedRealEvents(
+  db: DB,
+  from: Date,
+  to: Date,
+  scope: MetaScope,
+  account = ''
+) {
+  if (!scope.hasEnabled) return [];
+  if (account && !scope.enabledNames.includes(account)) return [];
+  const rows = await db
+    .select()
+    .from(schema.pixelEvents)
+    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+    .orderBy(desc(schema.pixelEvents.occurredAt));
+  return rows.filter((e) => isRealEvent(e) && scope.orderInScope(e.utmCampaign, account));
 }
 
 function publicOrder(o: typeof schema.orders.$inferSelect) {
@@ -288,10 +314,12 @@ route('GET', '/summary', async (db, req, res) => {
   const scope = await metaAccountScope(db);
   const metaScope = !fPlatform || fPlatform === 'meta';
   const accountInScope = !fAccount || scope.enabledNames.includes(fAccount);
-  const rawOrderRows = await db
-    .select()
-    .from(schema.orders)
-    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const rawOrderRows = (
+    await db
+      .select()
+      .from(schema.orders)
+      .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)))
+  ).filter((o) => isRealOrder(o));
   const allOrderRows = !metaScope
     ? rawOrderRows
     : !accountInScope || !scope.hasEnabled
@@ -338,22 +366,32 @@ route('GET', '/summary', async (db, req, res) => {
     .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)));
   // Sem conta ligada, por padrão nada aparece — nem despesa adicional.
   const expensesCents =
-    metaScope && !scope.hasEnabled ? 0 : expenseRows.reduce((s, e) => s + e.amountCents, 0);
+    metaScope && !scope.hasEnabled
+      ? 0
+      : expenseRows.filter((e) => !e.isDemo).reduce((s, e) => s + e.amountCents, 0);
   const summary = summarize({ orders: enriched, spendCents, expensesCents });
 
   // Funil (contagem de eventos no período, valores brutos, sem forçar
   // decrescente: a página do galinheiro não tem carrinho — AddToCart é 0 por
   // desenho — e travar o IC e o Purchase pelo AddToCart zeraria os dois
   // mesmo com vendas reais. O funil do Resumo mostra os números como são.)
-  const eventRows = await db
-    .select({ name: schema.pixelEvents.eventName, n: sql<number>`count(*)` })
-    .from(schema.pixelEvents)
-    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
-    .groupBy(schema.pixelEvents.eventName);
-  const count = (n: string) =>
-    metaScope && !scope.hasEnabled
-      ? 0
-      : Number(eventRows.find((r) => r.name === n)?.n ?? 0);
+  const scopedEvents = metaScope
+    ? await scopedRealEvents(db, from, to, scope, fAccount)
+    : (
+        await db
+          .select()
+          .from(schema.pixelEvents)
+          .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+      ).filter((e) => isRealEvent(e));
+  const funnelEvents = scopedEvents.filter((e) => {
+    if (fSource && (e.utmSource || e.src) !== fSource) return false;
+    if (fPlatform) {
+      const src = (e.utmSource || e.src || '').toLowerCase();
+      if (!(platformAliases[fPlatform] || [fPlatform]).some((a) => src.includes(a))) return false;
+    }
+    return true;
+  });
+  const count = (n: string) => funnelEvents.filter((e) => e.eventName === n).length;
   const funnel = {
     pageView: count('PageView'),
     viewContent: count('ViewContent'),
@@ -416,7 +454,7 @@ route('GET', '/summary', async (db, req, res) => {
         lte(schema.campaignMetrics.date, to)
       )
     );
-  const scopedMetricRows = metricRows.filter((r) => scope.belongs(r, fAccount));
+  const scopedMetricRows = metricRows.filter((r) => !r.isDemo && scope.belongs(r, fAccount));
   const campaignLevel = scopedMetricRows.filter((r) => r.level === 'campaign');
   const clickRows = campaignLevel.length > 0 ? campaignLevel : scopedMetricRows.filter((r) => r.level === 'account');
   const metaClicks = clickRows.reduce((s, r) => s + r.clicks, 0);
@@ -474,12 +512,19 @@ route('GET', '/orders', async (db, req, res) => {
   const status = q.get('status') || '';
   const product = q.get('product') || '';
   const search = (q.get('q') || '').toLowerCase();
-  const rows = await db
+  const limit = Math.min(Math.max(Number(q.get('limit') || 500) || 500, 1), 1000);
+  const offset = Math.max(Number(q.get('offset') || 0) || 0, 0);
+  const scope = await metaAccountScope(db);
+  const allRows = await db
     .select()
     .from(schema.orders)
     .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)))
-    .orderBy(desc(schema.orders.date))
-    .limit(500);
+    .orderBy(desc(schema.orders.date));
+  // Só venda real, no escopo da conta ligada (chavinha): teste/demo fora
+  // de Pedidos e dos totais, sempre.
+  const rows = scope.hasEnabled
+    ? allRows.filter((o) => isRealOrder(o) && scope.orderInScope(o.utmCampaign))
+    : [];
   const { feeMap, costMap, tax } = await taxMaps(db);
   const filtered = rows.filter((o) => {
     if (status && o.status !== status) return false;
@@ -491,7 +536,8 @@ route('GET', '/orders', async (db, req, res) => {
       return false;
     return true;
   });
-  const enriched = filtered.map((o) => ({
+  const pageRows = filtered.slice(offset, offset + limit);
+  const enriched = pageRows.map((o) => ({
     ...publicOrder(o),
     ...enrichOrder(
       {
@@ -507,7 +553,26 @@ route('GET', '/orders', async (db, req, res) => {
       tax
     )
   }));
-  return sendJson(res, 200, { ok: true, orders: enriched });
+  // Totais do período filtrado inteiro (não só da página carregada).
+  const enrichedAll = filtered.map((o) =>
+    enrichOrder(
+      { status: o.status, amountCents: o.amountCents, gatewayFeeCents: o.gatewayFeeCents, partnerFeeCents: o.partnerFeeCents, paymentType: o.paymentType, product: o.product },
+      feeMap, costMap, tax
+    )
+  );
+  const approvedAll = enrichedAll.filter((o) => o.status === 'aprovada');
+  const pendingAll = filtered.filter((o) => o.status === 'pendente');
+  return sendJson(res, 200, {
+    ok: true, orders: enriched, total: filtered.length, limit, offset,
+    hasEnabledAccount: scope.hasEnabled,
+    totals: {
+      approvedCount: approvedAll.length,
+      grossCents: approvedAll.reduce((sum, o) => sum + o.grossCents, 0),
+      netCents: approvedAll.reduce((sum, o) => sum + o.netCents, 0),
+      pendingCount: pendingAll.length,
+      pendingCents: pendingAll.reduce((sum, o) => sum + o.amountCents, 0)
+    }
+  });
 });
 
 route('POST', '/orders', async (db, req, res) => {
@@ -515,6 +580,16 @@ route('POST', '/orders', async (db, req, res) => {
   const amount = Number(b.amountCents ?? Math.round(Number(b.amount ?? 0) * 100));
   if (!b.product || !amount || amount <= 0) {
     return sendError(res, 400, 'Informe produto e valor válido.');
+  }
+  if (
+    isTestOrder({
+      email: String(b.email ?? ''),
+      product: String(b.product),
+      customerName: String(b.customerName ?? ''),
+      utmSource: String(b.utmSource ?? '')
+    })
+  ) {
+    return sendError(res, 400, 'Venda de teste não é registrada: o painel só guarda venda real.');
   }
   const date = parseDate(typeof b.date === 'string' ? b.date : null, new Date());
   const [row] = await db
@@ -564,6 +639,10 @@ route('POST', '/orders/import', async (db, req, res) => {
     const product = get('produto');
     const valor = Number(get('valor').replace(',', '.'));
     if (!product || !valor || valor <= 0) {
+      skipped++;
+      continue;
+    }
+    if (isTestOrder({ email: get('email'), product, utmSource: get('utm_source') })) {
       skipped++;
       continue;
     }
@@ -663,10 +742,14 @@ async function recordPurchase(
       ip: order?.ip ?? '',
       userAgent: order?.userAgent ?? ''
     })
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: [schema.pixelEvents.eventName, schema.pixelEvents.externalId],
+      set: { status, detail, pixelRefId: pixelRefId ?? null }
+    });
 }
 
 export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inferSelect): Promise<void> {
+  if (isTestOrder(order)) return; // teste nunca vira Purchase
   const externalId = order.externalId || `order-${order.id}`;
   try {
     const all = await db.select().from(schema.pixels).where(eq(schema.pixels.platform, 'meta'));
@@ -720,9 +803,19 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
         accessToken: token,
         eventId: externalId,
         valueBrl,
+        currency: 'BRL',
+        contentName: pixel.contentName || order.product,
+        numItems: 1,
         testEventCode: pixel.testEventCode || undefined,
         email: order.email || undefined,
         phone: order.customerPhone || undefined,
+        countryIso:
+          (order.rawPayload as { countryIso?: string } | null)?.countryIso ||
+          (/portugal|-pt\b|modelos/i.test(`${order.product} ${order.utmCampaign}`)
+            ? 'PT'
+            : /italia|itália|-it\b|stelle|modelli/i.test(`${order.product} ${order.utmCampaign}`)
+              ? 'IT'
+              : undefined),
         fbc: order.fbc || undefined,
         fbp: order.fbp || undefined,
         ip: pixel.ipMode === 'nao_enviar' ? undefined : order.ip || undefined,
@@ -777,35 +870,34 @@ route('GET', '/platform', async (db, req, res) => {
       )
     )
     .orderBy(desc(schema.campaignMetrics.date));
-  const rows = scope ? rawRows.filter((r) => scope.belongs(r)) : rawRows;
+  const rows = (scope ? rawRows.filter((r) => scope.belongs(r)) : rawRows).filter((r) => !r.isDemo);
   const rawOrders = await db
     .select()
     .from(schema.orders)
     .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const realOrders = rawOrders.filter((o) => isRealOrder(o));
   const orders = scope
     ? scope.hasEnabled
-      ? rawOrders.filter((o) => scope.orderInScope(o.utmCampaign))
+      ? realOrders.filter((o) => scope.orderInScope(o.utmCampaign))
       : []
-    : rawOrders;
+    : realOrders;
   // ICs do funil vêm de pixel_events (pixel da página). As linhas do sync
   // Meta NUNCA trazem initiate_checkout (a Graph não é a fonte do IC aqui),
   // então o IC de cada linha tem que ser atribuído destes eventos pelos
   // UTMs — era o bug 18/12: funil marcava IC e criativo marcava 0.
-  const rawIcEvents = await db
-    .select()
-    .from(schema.pixelEvents)
-    .where(
-      and(
-        eq(schema.pixelEvents.eventName, 'InitiateCheckout'),
-        gte(schema.pixelEvents.occurredAt, from),
-        lte(schema.pixelEvents.occurredAt, to)
-      )
-    );
-  const icEvents = scope
-    ? scope.hasEnabled
-      ? rawIcEvents.filter((e) => scope.orderInScope(e.utmCampaign))
-      : []
-    : rawIcEvents;
+  // Mesma fonte/escopo do Resumo e de Eventos (scopedRealEvents): o IC da
+  // aba Meta soma o IC do funil no mesmo período, sem teste/demo.
+  const scopedEvents = scope
+    ? await scopedRealEvents(db, from, to, scope)
+    : (
+        await db
+          .select()
+          .from(schema.pixelEvents)
+          .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
+      ).filter((e) => isRealEvent(e));
+  // Fora da Meta, IC é o lançado na linha (manual): evento do pixel é
+  // tráfego Meta e somar os dois duplicava a aba TikTok/Kwai.
+  const icEvents = platform === 'meta' ? scopedEvents.filter((e) => e.eventName === 'InitiateCheckout') : [];
   const keyOf = (r: (typeof rows)[number]) =>
     [r.accountName, r.campaignName, r.adsetName, r.adName].filter(Boolean).join(' / ');
   const groups = new Map<string, { row: (typeof rows)[number]; spendCents: number; impressions: number; clicks: number; initiateCheckout: number }>();
@@ -834,6 +926,7 @@ route('GET', '/platform', async (db, req, res) => {
         lte(schema.campaignMetrics.date, to)
       ))
     : [];
+  const adRowsReal = adRowsForMap.filter((r) => !r.isDemo);
   type UtmLike = { utmCampaign: string; utmMedium: string; utmContent: string };
   const orderMatchesRow = (o: UtmLike, row: (typeof rows)[number]): boolean => {
     const campaignOk = !o.utmCampaign || utmMatches(o.utmCampaign, row.campaignName, level === 'campaign' ? row.metaId : '');
@@ -848,12 +941,12 @@ route('GET', '/platform', async (db, req, res) => {
       // ID do conjunto ou do criativo é único: casa mesmo se o nome da
       // campanha no UTM divergir do nome sincronizado.
       if (row.metaId && o.utmMedium.split('|').some((p) => p.trim() === row.metaId)) return true;
-      if (adRowsForMap.some((a) => a.adsetName === row.adsetName && a.metaId &&
+      if (adRowsReal.some((a) => a.adsetName === row.adsetName && a.metaId &&
           o.utmContent.split('|').some((p) => p.trim() === a.metaId))) return true;
       if (utmMatches(o.utmMedium, row.adsetName, row.metaId) && campaignOk) return true;
       // Criativo pelo nome: só atribui ao conjunto se esse nome de anúncio
       // existir em um único conjunto (sem inventar atribuição ambígua).
-      const adMatches = adRowsForMap.filter((a) => utmMatches(o.utmContent, a.adName, a.metaId));
+      const adMatches = adRowsReal.filter((a) => utmMatches(o.utmContent, a.adName, a.metaId));
       const adsetsOfAd = new Set(adMatches.map((a) => a.adsetName));
       return adsetsOfAd.size === 1 && adsetsOfAd.has(row.adsetName);
     }
@@ -928,7 +1021,15 @@ route('GET', '/platform', async (db, req, res) => {
   // IC sem UTM do nível: linha honesta "sem UTM" para a soma das linhas
   // bater com o funil, sem inventar criativo.
   const icWithoutUtm = icEvents.filter((e) => !relevantUtm(e)).length;
-  if (level !== 'account' && icWithoutUtm > 0 && (!scope || scope.hasEnabled)) {
+  const approvedWithoutUtm = orders.filter(
+    (o) => o.status === 'aprovada' && !relevantUtm(o)
+  ).length;
+  let semUtmKey = '';
+  if (
+    level !== 'account' &&
+    (icWithoutUtm > 0 || approvedWithoutUtm > 0) &&
+    (!scope || scope.hasEnabled)
+  ) {
     const row = {
       id: -(++syntheticSeq), platform, level,
       accountName: scope?.enabledNames.length === 1 ? scope.enabledNames[0] : '',
@@ -940,8 +1041,9 @@ route('GET', '/platform', async (db, req, res) => {
       utmCampaign: '', utmMedium: '', utmSource: '', utmContent: '', utmTerm: '',
       isDemo: false, createdAt: now
     } as (typeof rows)[number];
-    groups.set(keyOf(row) || `sem-utm-${level}`, {
-      row, spendCents: 0, impressions: 0, clicks: 0, initiateCheckout: icWithoutUtm
+    semUtmKey = keyOf(row) || `sem-utm-${level}`;
+    groups.set(semUtmKey, {
+      row, spendCents: 0, impressions: 0, clicks: 0, initiateCheckout: 0
     });
   }
 
@@ -961,16 +1063,85 @@ route('GET', '/platform', async (db, req, res) => {
     const bestKey = candidates[0][0];
     icByGroupKey.set(bestKey, (icByGroupKey.get(bestKey) ?? 0) + 1);
   }
+  // Venda aprovada conta UMA vez, na melhor linha (mesma regra do IC):
+  // sem UTM do nível vai para a linha "sem UTM" (antes ela sumia do total
+  // de vendas da tabela); com UTM, melhor casamento por ID/campanha/conjunto.
+  const approvedByGroupKey = new Map<string, typeof orders>();
+  const assignApproved = (key: string, o: (typeof orders)[number]) => {
+    const arr = approvedByGroupKey.get(key) ?? [];
+    arr.push(o);
+    approvedByGroupKey.set(key, arr);
+  };
+  for (const o of orders.filter((x) => x.status === 'aprovada')) {
+    if (level === 'account') {
+      // Só atribui à conta quando ela é única; sem UTM/ambígua cai na
+      // linha "sem UTM" abaixo — nunca inventa a dona da venda.
+      const candidates = [...groups.entries()].filter(([, g]) => orderMatchesRow(o, g.row));
+      if (o.utmCampaign && candidates.length === 1) assignApproved(candidates[0][0], o);
+      continue;
+    }
+    if (!relevantUtm(o)) {
+      if (semUtmKey) assignApproved(semUtmKey, o);
+      continue;
+    }
+    const candidates = [...groups.entries()].filter(
+      ([key, g]) => key !== semUtmKey && orderMatchesRow(o, g.row)
+    );
+    if (candidates.length === 0) {
+      if (semUtmKey) assignApproved(semUtmKey, o);
+      continue;
+    }
+    const score = (row: (typeof rows)[number]) =>
+      (row.metaId && relevantUtm(o).split('|').some((part) => part.trim() === row.metaId) ? 4 : 0) +
+      (utmMatches(o.utmCampaign, row.campaignName) ? 2 : 0) +
+      (utmMatches(o.utmMedium, row.adsetName) ? 1 : 0);
+    candidates.sort((a, b) => score(b[1].row) - score(a[1].row));
+    assignApproved(candidates[0][0], o);
+  }
+  // Nível Contas: IC atribuído à conta dona da campanha só quando ela é
+  // única. O restante (sem UTM, ambíguo ou sem linha de conta no período)
+  // vai para a linha honesta "sem UTM", para a soma das linhas bater com
+  // o funil em qualquer cenário de contas ligadas.
+  const icByAccountKey = new Map<string, number>();
+  if (level === 'account') {
+    for (const e of icEvents) {
+      const candidates = [...groups.entries()].filter(([, g]) => orderMatchesRow(e, g.row));
+      if (e.utmCampaign && candidates.length === 1) {
+        const key = candidates[0][0];
+        icByAccountKey.set(key, (icByAccountKey.get(key) ?? 0) + 1);
+      }
+    }
+    const assignedIc = [...icByAccountKey.values()].reduce((a, b) => a + b, 0);
+    const assignedIds = new Set([...approvedByGroupKey.values()].flat().map((o) => o.id));
+    const leftoverIc = icEvents.length - assignedIc;
+    const leftoverApproved = orders.filter((o) => o.status === 'aprovada' && !assignedIds.has(o.id));
+    if ((leftoverIc > 0 || leftoverApproved.length > 0) && (!scope || scope.hasEnabled)) {
+      const row = {
+        id: -(++syntheticSeq), platform, level,
+        accountName: 'sem UTM', campaignName: '', adsetName: '', adName: '',
+        date: now, status: 'ativo', metaId: '', metaAccountId: '', effectiveStatus: '',
+        spendCents: 0, budgetCents: 0, impressions: 0, clicks: 0, initiateCheckout: 0,
+        utmCampaign: '', utmMedium: '', utmSource: '', utmContent: '', utmTerm: '',
+        isDemo: false, createdAt: now
+      } as (typeof rows)[number];
+      const k = keyOf(row) || 'sem-utm-account';
+      groups.set(k, { row, spendCents: 0, impressions: 0, clicks: 0, initiateCheckout: 0 });
+      if (leftoverIc > 0) icByAccountKey.set(k, leftoverIc);
+      for (const o of leftoverApproved) assignApproved(k, o);
+    }
+  }
+
   const out = [...groups.entries()].map(([groupKey, g]) => {
     // IC da linha = IC manual lançado na linha (sync Meta grava 0) + ICs
     // do pixel atribuídos pelo UTM. Soma das linhas = IC do funil.
+    // Na Meta o IC vem só do pixel (sync grava 0; IC manual/demo não soma
+    // por cima). Nas outras plataformas o IC lançado na linha continua.
     const initiateCheckout =
-      g.initiateCheckout +
+      (platform === 'meta' ? 0 : g.initiateCheckout) +
+      (groupKey === semUtmKey ? icWithoutUtm : 0) +
       (icByGroupKey.get(groupKey) ?? 0) +
-      (level === 'account' && groups.size === 1 ? icEvents.length : 0);
-    const approved = orders.filter(
-      (o) => o.status === 'aprovada' && orderMatchesRow(o, g.row)
-    );
+      (icByAccountKey.get(groupKey) ?? 0);
+    const approved = approvedByGroupKey.get(groupKey) ?? [];
     const enriched = approved.map((o) =>
       enrichOrder(
         {
@@ -1027,20 +1198,10 @@ route('GET', '/platform', async (db, req, res) => {
   const untrackedSales =
     scope && !scope.hasEnabled
       ? 0
-      : rawOrders.filter((o) => o.status === 'aprovada' && !o.utmCampaign).length;
+      : realOrders.filter((o) => o.status === 'aprovada' && !o.utmCampaign).length;
 
   // PageViews do período (para o CPV = gasto / PageView da tela Meta).
-  const [pv] = await db
-    .select({ n: sql<number>`count(*)` })
-    .from(schema.pixelEvents)
-    .where(
-      and(
-        eq(schema.pixelEvents.eventName, 'PageView'),
-        gte(schema.pixelEvents.occurredAt, from),
-        lte(schema.pixelEvents.occurredAt, to)
-      )
-    );
-  const pageViews = scope && !scope.hasEnabled ? 0 : Number(pv?.n ?? 0);
+  const pageViews = scopedEvents.filter((e) => e.eventName === 'PageView').length;
 
   // Produto de cada campanha (primeiro pedido aprovado com aquela utm_campaign),
   // para o filtro de Produto da tela Meta.
@@ -1062,6 +1223,14 @@ route('GET', '/platform', async (db, req, res) => {
     untrackedSales,
     pageViews,
     campaignProducts,
+    // Carimbos honestos por fonte: gasto/cliques vêm do sync Meta (linhas
+    // de métrica), IC/PageView vêm do pixel em tempo real.
+    metricsUpdatedAt: rows.length
+      ? new Date(Math.max(...rows.map((r) => new Date(r.createdAt).getTime()))).toISOString()
+      : null,
+    eventsUpdatedAt: scopedEvents.length
+      ? new Date(Math.max(...scopedEvents.map((e) => new Date(e.occurredAt).getTime()))).toISOString()
+      : null,
     hasEnabledAccount: scope ? scope.hasEnabled : true,
     connectedAccounts: scope ? scope.all.length : 0,
     enabledAccounts: scope
@@ -1109,7 +1278,7 @@ route('POST', '/platform/spend', async (db, req, res) => {
       return sendError(
         res,
         400,
-        'Já existe uma linha de demonstração para essa campanha e data. Apague os dados de demonstração para cadastrar o gasto.'
+        'Já existe uma linha antiga para essa campanha e data. Exclua a linha para cadastrar o gasto.'
       );
     }
     const [row] = await db
@@ -1177,8 +1346,13 @@ route('POST', '/platform/bulk', async (db, req, res) => {
   }
   if (rows.length === 0) return sendError(res, 404, 'Linhas não encontradas. Atualize a tela.');
 
-  const metaRows = rows.filter((r) => r.platform === 'meta' && r.metaId && !r.isDemo);
-  const localRows = rows.filter((r) => !metaRows.includes(r));
+  // Conta desligada no interruptor não recebe ação em massa: recusa clara
+  // por item, sem tocar na Meta.
+  const scope = await metaAccountScope(db);
+  const blocked = rows.filter((r) => r.platform === 'meta' && !scope.belongs(r));
+  const allowed = rows.filter((r) => !blocked.includes(r));
+  const metaRows = allowed.filter((r) => r.platform === 'meta' && r.metaId && !r.isDemo);
+  const localRows = allowed.filter((r) => !metaRows.includes(r));
 
   interface BulkResult {
     id: number;
@@ -1193,6 +1367,9 @@ route('POST', '/platform/bulk', async (db, req, res) => {
   const results: BulkResult[] = [];
   const nameOf = (r: (typeof rows)[number]) =>
     r.level === 'account' ? r.accountName : r.level === 'campaign' ? r.campaignName : r.level === 'adset' ? r.adsetName : r.adName;
+  for (const r of blocked) {
+    results.push({ id: r.id, metaId: r.metaId, name: nameOf(r), ok: false, error: 'Conta desligada no interruptor: ligue a conta em Integrações → Anúncios para agir nela. Nada foi alterado.' });
+  }
   // ID selecionado que não existe mais: falha por item, nunca some calado.
   for (const id of ids) {
     if (!rows.some((r) => r.id === id)) {
@@ -1455,10 +1632,16 @@ route('GET', '/meta/action-log', async (db, _req, res) => {
 route('DELETE', '/platform/rows', async (db, req, res) => {
   const b = (req.body ?? {}) as { ids?: number[] };
   const ids = (b.ids ?? []).map(Number);
+  let deleted = 0;
   for (const id of ids) {
-    await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.id, id));
+    if (!Number.isFinite(id) || id <= 0) continue; // linha sintética não existe no banco
+    const gone = await db
+      .delete(schema.campaignMetrics)
+      .where(eq(schema.campaignMetrics.id, id))
+      .returning({ id: schema.campaignMetrics.id });
+    deleted += gone.length;
   }
-  return sendJson(res, 200, { ok: true, deleted: ids.length });
+  return sendJson(res, 200, { ok: true, deleted, skipped: ids.length - deleted });
 });
 
 // -------------------------------------------------------------------- UTMs
@@ -1472,10 +1655,13 @@ route('GET', '/utms', async (db, req, res) => {
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
   const { feeMap, costMap, tax } = await taxMaps(db);
-  const orders = await db
-    .select()
-    .from(schema.orders)
-    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const scope = await metaAccountScope(db);
+  const orders = (
+    await db
+      .select()
+      .from(schema.orders)
+      .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)))
+  ).filter((o) => isRealOrder(o) && scope.hasEnabled && scope.orderInScope(o.utmCampaign));
   const spendRows = await db
     .select()
     .from(schema.campaignMetrics)
@@ -1507,10 +1693,27 @@ route('GET', '/utms', async (db, req, res) => {
       default: return '';
     }
   };
-  const groups = new Map<string, { sales: number; grossCents: number; netCents: number; spendCents: number; clicks: number }>();
+  const scopedEvents = await scopedRealEvents(db, from, to, scope);
+  const eventField = (e: (typeof scopedEvents)[number]): string => {
+    switch (groupBy) {
+      case 'utm_campaign': return e.utmCampaign;
+      case 'utm_medium': return e.utmMedium;
+      case 'utm_content': return e.utmContent;
+      case 'utm_source': return e.utmSource;
+      case 'utm_term': return e.utmTerm;
+      case 'src': return e.src;
+      case 'sck': return e.sck;
+    }
+  };
+  const groups = new Map<string, { sales: number; grossCents: number; netCents: number; spendCents: number; clicks: number; initiateCheckout: number; pageViews: number }>();
+  const groupOf = (k: string) => {
+    const g = groups.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, clicks: 0, initiateCheckout: 0, pageViews: 0 };
+    groups.set(k, g);
+    return g;
+  };
   for (const o of orders.filter((x) => x.status === 'aprovada')) {
     const k = orderField(o) || '(sem utm)';
-    const g = groups.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, clicks: 0 };
+    const g = groupOf(k);
     const e = enrichOrder(
       { status: o.status, amountCents: o.amountCents, gatewayFeeCents: o.gatewayFeeCents, partnerFeeCents: o.partnerFeeCents, paymentType: o.paymentType, product: o.product },
       feeMap, costMap, tax
@@ -1520,12 +1723,17 @@ route('GET', '/utms', async (db, req, res) => {
     g.netCents += e.netCents;
     groups.set(k, g);
   }
-  for (const r of spendRows) {
+  for (const r of spendRows.filter((x) => !x.isDemo && scope.hasEnabled && (x.platform !== 'meta' || scope.belongs(x)))) {
     const k = spendField(r) || '(sem utm)';
-    const g = groups.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, clicks: 0 };
+    const g = groupOf(k);
     g.spendCents += r.spendCents;
     g.clicks += r.clicks;
-    groups.set(k, g);
+  }
+  for (const e of scopedEvents) {
+    if (e.eventName !== 'InitiateCheckout' && e.eventName !== 'PageView') continue;
+    const g = groupOf(eventField(e) || '(sem utm)');
+    if (e.eventName === 'InitiateCheckout') g.initiateCheckout += 1;
+    else g.pageViews += 1;
   }
   const rows = [...groups.entries()]
     .map(([name, g]) => ({
@@ -1545,12 +1753,14 @@ route('GET', '/integrations', async (db, req, res) => {
   const webhookRows = await db.select().from(schema.webhooks).orderBy(asc(schema.webhooks.id));
   const pixelRows = await db.select().from(schema.pixels).orderBy(asc(schema.pixels.id));
   const origin = getOrigin(req);
-  const [lastPurchase] = await db
-    .select()
-    .from(schema.pixelEvents)
-    .where(eq(schema.pixelEvents.eventName, 'Purchase'))
-    .orderBy(desc(schema.pixelEvents.occurredAt))
-    .limit(1);
+  const [lastPurchase] = (
+    await db
+      .select()
+      .from(schema.pixelEvents)
+      .where(eq(schema.pixelEvents.eventName, 'Purchase'))
+      .orderBy(desc(schema.pixelEvents.occurredAt))
+      .limit(20)
+  ).filter((e) => isRealEvent(e));
   const [lastWebhook] = await db
     .select()
     .from(schema.webhookEvents)
@@ -1593,6 +1803,9 @@ route('DELETE', '/ad-accounts/:id', async (db, _req, res, params) => {
 route('POST', '/webhooks', async (db, req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
   if (!b.name || !b.platform) return sendError(res, 400, 'Informe plataforma e nome.');
+  if (!['wiapy', 'hotmart'].includes(String(b.platform))) {
+    return sendError(res, 400, 'Plataforma sem recebimento no painel: use Wiapy ou Hotmart.');
+  }
   const values = {
     platform: String(b.platform),
     name: String(b.name),
@@ -1607,23 +1820,6 @@ route('POST', '/webhooks', async (db, req, res) => {
 
 route('DELETE', '/webhooks/:id', async (db, _req, res, params) => {
   await db.delete(schema.webhooks).where(eq(schema.webhooks.id, Number(params.id)));
-  return sendJson(res, 200, { ok: true });
-});
-
-route('POST', '/webhooks/:id/test', async (db, _req, res, params) => {
-  const [w] = await db.select().from(schema.webhooks).where(eq(schema.webhooks.id, Number(params.id))).limit(1);
-  if (!w) return sendError(res, 404, 'Webhook não encontrado.');
-  await db.insert(schema.webhookEvents).values({
-    webhookId: w.id,
-    platform: w.platform,
-    eventLabel: 'Evento de teste',
-    status: 'ok',
-    rawPayload: { test: true, at: new Date().toISOString() }
-  });
-  await db
-    .update(schema.webhooks)
-    .set({ lastEventAt: new Date(), lastEventLabel: 'Evento de teste', lastEventStatus: 'ok' })
-    .where(eq(schema.webhooks.id, w.id));
   return sendJson(res, 200, { ok: true });
 });
 
@@ -1673,7 +1869,14 @@ route('GET', '/pixels', async (db, _req, res) => {
 route('POST', '/pixels', async (db, req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
   if (!b.name || !b.platform) return sendError(res, 400, 'Informe tipo e nome do pixel.');
-  const values = pixelValues(b);
+  // Editar preserva o que o formulário não enviou (enabled, valor, moeda,
+  // checkout...): editar pixel desligado nunca religa nem zera config.
+  let merged: Record<string, unknown> = b;
+  if (b.id) {
+    const [existing] = await db.select().from(schema.pixels).where(eq(schema.pixels.id, Number(b.id))).limit(1);
+    if (existing) merged = { ...(existing as unknown as Record<string, unknown>), ...b };
+  }
+  const values = pixelValues(merged);
   let row;
   if (b.id) {
     [row] = await db.update(schema.pixels).set(values).where(eq(schema.pixels.id, Number(b.id))).returning();
@@ -2310,7 +2513,13 @@ route('POST', '/taxes', async (db, req, res) => {
   };
   if (b.tax) {
     const [row] = await db.select().from(schema.taxSettings).limit(1);
-    if (row) {
+    if (!row) {
+      await db.insert(schema.taxSettings).values({
+        salesTaxPct: Number(b.tax.salesTaxPct ?? 0),
+        adSpendTaxPct: Number(b.tax.adSpendTaxPct ?? 0),
+        extraTaxPct: Number(b.tax.extraTaxPct ?? 0)
+      });
+    } else {
       await db
         .update(schema.taxSettings)
         .set({
@@ -2336,6 +2545,13 @@ route('POST', '/taxes', async (db, req, res) => {
     }
   }
   if (Array.isArray(b.productCosts)) {
+    // A lista enviada é a lista final: custo removido na tela é apagado.
+    const keep = new Set(b.productCosts.map((c) => c.product));
+    for (const old of await db.select().from(schema.productCosts)) {
+      if (!keep.has(old.product)) {
+        await db.delete(schema.productCosts).where(eq(schema.productCosts.id, old.id));
+      }
+    }
     for (const c of b.productCosts) {
       const [row] = await db
         .select()
@@ -2358,11 +2574,13 @@ route('GET', '/expenses', async (db, req, res) => {
   const now = new Date();
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
-  const rows = await db
-    .select()
-    .from(schema.expenses)
-    .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)))
-    .orderBy(desc(schema.expenses.date));
+  const rows = (
+    await db
+      .select()
+      .from(schema.expenses)
+      .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)))
+      .orderBy(desc(schema.expenses.date))
+  ).filter((e) => !e.isDemo);
   return sendJson(res, 200, { ok: true, expenses: rows });
 });
 
@@ -2422,12 +2640,16 @@ route('GET', '/report', async (db, req, res) => {
   const now = new Date();
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
-  const singleDay = from.toDateString() === to.toDateString();
+  const spDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(d);
+  const singleDay = spDay(from) === spDay(to);
   const { feeMap, costMap, tax } = await taxMaps(db);
-  const orders = await db
-    .select()
-    .from(schema.orders)
-    .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)));
+  const scope = await metaAccountScope(db);
+  const orders = (
+    await db
+      .select()
+      .from(schema.orders)
+      .where(and(gte(schema.orders.date, from), lte(schema.orders.date, to)))
+  ).filter((o) => isRealOrder(o) && scope.hasEnabled && scope.orderInScope(o.utmCampaign));
   const metrics = await db
     .select()
     .from(schema.campaignMetrics)
@@ -2438,15 +2660,19 @@ route('GET', '/report', async (db, req, res) => {
         lte(schema.campaignMetrics.date, to)
       )
     );
-  const expenses = await db
-    .select()
-    .from(schema.expenses)
-    .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)));
+  const expenses = (
+    await db
+      .select()
+      .from(schema.expenses)
+      .where(and(gte(schema.expenses.date, from), lte(schema.expenses.date, to)))
+  ).filter((e) => !e.isDemo && scope.hasEnabled);
   const buckets = new Map<string, { sales: number; grossCents: number; netCents: number; spendCents: number; expensesCents: number }>();
   const keyOf = (d: Date) =>
     singleDay
-      ? `${d.getHours().toString().padStart(2, '0')}:00`
-      : d.toISOString().slice(0, 10);
+      ? `${d
+          .toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hour12: false })
+          .padStart(2, '0')}:00`
+      : d.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
   const bucket = (d: Date) => {
     const k = keyOf(d);
     const b = buckets.get(k) ?? { sales: 0, grossCents: 0, netCents: 0, spendCents: 0, expensesCents: 0 };
@@ -2463,7 +2689,7 @@ route('GET', '/report', async (db, req, res) => {
     b.grossCents += e.grossCents;
     b.netCents += e.netCents;
   }
-  for (const m of metrics) bucket(new Date(m.date)).spendCents += m.spendCents;
+  for (const m of metrics.filter((x) => !x.isDemo && scope.hasEnabled && (x.platform !== 'meta' || scope.belongs(x)))) bucket(new Date(m.date)).spendCents += m.spendCents;
   for (const e of expenses) bucket(new Date(e.date)).expensesCents += e.amountCents;
   const rows = [...buckets.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -2482,15 +2708,18 @@ route('GET', '/events', async (db, req, res) => {
   const now = new Date();
   const from = parseDate(q.get('from'), new Date(now.getFullYear(), now.getMonth(), 1));
   const to = endOfDay(parseDate(q.get('to'), now));
-  const eventRows = await db
-    .select({ name: schema.pixelEvents.eventName, status: schema.pixelEvents.status, n: sql<number>`count(*)` })
-    .from(schema.pixelEvents)
-    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
-    .groupBy(schema.pixelEvents.eventName, schema.pixelEvents.status);
-  const count = (n: string) =>
-    eventRows.filter((r) => r.name === n).reduce((s, r) => s + Number(r.n), 0);
-  // Contagens brutas, sem forçar decrescente (mesmo motivo do /summary: a
-  // página não tem carrinho e o AddToCart é 0 por desenho).
+  const type = q.get('type') || '';
+  const status = q.get('status') || '';
+  const search = (q.get('q') || '').toLowerCase();
+  const limit = Math.min(Math.max(Number(q.get('limit') || 50) || 50, 1), 200);
+  const offset = Math.max(Number(q.get('offset') || 0) || 0, 0);
+  // Mesma fonte/escopo do Resumo e da Meta: contador e lista contam a
+  // mesma coisa, no mesmo período. Filtro e paginação no servidor — a
+  // lista mostra o que o contador conta (antes: últimos 100 de todos os
+  // tipos, filtro no cliente, IC antigo sumia).
+  const scope = await metaAccountScope(db);
+  const all = await scopedRealEvents(db, from, to, scope);
+  const count = (n: string) => all.filter((e) => e.eventName === n).length;
   const funnel = {
     pageView: count('PageView'),
     viewContent: count('ViewContent'),
@@ -2498,20 +2727,45 @@ route('GET', '/events', async (db, req, res) => {
     initiateCheckout: count('InitiateCheckout'),
     purchase: count('Purchase')
   };
-  const ok = eventRows.filter((r) => r.status === 'ok').reduce((s, r) => s + Number(r.n), 0);
-  const erro = eventRows.filter((r) => r.status === 'erro').reduce((s, r) => s + Number(r.n), 0);
-  const latest = await db
-    .select()
-    .from(schema.pixelEvents)
-    .where(and(gte(schema.pixelEvents.occurredAt, from), lte(schema.pixelEvents.occurredAt, to)))
-    .orderBy(desc(schema.pixelEvents.occurredAt))
-    .limit(100);
-  const webhookLatest = await db
+  const ok = all.filter((e) => e.status === 'ok').length;
+  const erro = all.filter((e) => e.status === 'erro').length;
+  const filtered = all.filter((e) => {
+    if (type && e.eventName !== type) return false;
+    if (status && e.status !== status) return false;
+    if (
+      search &&
+      !`${e.eventName} ${e.url} ${e.utmSource} ${e.utmCampaign} ${e.utmContent} ${e.detail}`
+        .toLowerCase()
+        .includes(search)
+    )
+      return false;
+    return true;
+  });
+  const page = filtered.slice(offset, offset + limit);
+  const webhookAll = await db
     .select()
     .from(schema.webhookEvents)
-    .orderBy(desc(schema.webhookEvents.receivedAt))
-    .limit(50);
-  return sendJson(res, 200, { ok: true, funnel, total: ok + erro, okCount: ok, erroCount: erro, events: latest, webhookEvents: webhookLatest });
+    .where(
+      and(gte(schema.webhookEvents.receivedAt, from), lte(schema.webhookEvents.receivedAt, to))
+    )
+    .orderBy(desc(schema.webhookEvents.receivedAt));
+  const webhookReal = webhookAll.filter(
+    (w) => !/teste|test/i.test(w.eventLabel) && !/teste|test/i.test(JSON.stringify(w.rawPayload ?? ''))
+  );
+  return sendJson(res, 200, {
+    ok: true,
+    funnel,
+    total: all.length,
+    okCount: ok,
+    erroCount: erro,
+    events: page,
+    filteredTotal: filtered.length,
+    limit,
+    offset,
+    webhookEvents: webhookReal.slice(0, 50),
+    webhookTotal: webhookReal.length,
+    hasEnabledAccount: scope.hasEnabled
+  });
 });
 
 // ------------------------------------------------------------ notificações
@@ -2523,7 +2777,13 @@ route('GET', '/notifications', async (db, _req, res) => {
 route('POST', '/notifications', async (db, req, res) => {
   const b = (req.body ?? {}) as { salesApproved?: boolean; salesPending?: boolean; reportTimes?: string };
   const [row] = await db.select().from(schema.notificationSettings).limit(1);
-  if (row) {
+  if (!row) {
+    await db.insert(schema.notificationSettings).values({
+      salesApproved: b.salesApproved ?? true,
+      salesPending: b.salesPending ?? false,
+      reportTimes: b.reportTimes ?? ''
+    });
+  } else {
     await db
       .update(schema.notificationSettings)
       .set({
@@ -2545,7 +2805,9 @@ route('GET', '/profile', async (db, _req, res) => {
 route('POST', '/profile', async (db, req, res) => {
   const b = (req.body ?? {}) as { name?: string; email?: string };
   const [row] = await db.select().from(schema.profile).limit(1);
-  if (row) {
+  if (!row) {
+    await db.insert(schema.profile).values({ name: String(b.name ?? ''), email: String(b.email ?? '') });
+  } else {
     await db
       .update(schema.profile)
       .set({ name: String(b.name ?? row.name), email: String(b.email ?? row.email) })
@@ -2595,122 +2857,6 @@ route('POST', '/dashboards/:id/move', async (db, req, res, params) => {
   const c = rows[j];
   await db.update(schema.dashboards).set({ position: c.position }).where(eq(schema.dashboards.id, a.id));
   await db.update(schema.dashboards).set({ position: a.position }).where(eq(schema.dashboards.id, c.id));
-  return sendJson(res, 200, { ok: true });
-});
-
-// ------------------------------------------------------ dados de demonstração
-route('POST', '/seed-demo', async (db, _req, res) => {
-  const existing = await db.select({ id: schema.orders.id }).from(schema.orders).limit(1);
-  if (existing.length > 0) {
-    return sendJson(res, 200, { ok: true, seeded: false, reason: 'já existem pedidos' });
-  }
-  const today = new Date();
-  const day = (n: number) => {
-    const d = new Date(today);
-    d.setDate(d.getDate() - n);
-    d.setHours(12, 0, 0, 0);
-    return d;
-  };
-  const demoOrders = [
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 0, utm: 'galinheiro' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'cartao', days: 0, utm: 'galinheiro' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 1, utm: 'galinheiro' },
-    { product: 'Mapa Visual dos Salmos', amount: 2700, pay: 'pix', days: 1, utm: 'salmos' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'boleto', days: 2, utm: 'galinheiro' },
-    { product: 'Efeito Seda — 65 Receitas Coreanas', amount: 1200, pay: 'cartao', days: 2, utm: 'mina' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 3, utm: 'galinheiro' },
-    { product: 'Mapa Visual dos Salmos', amount: 2700, pay: 'pix', days: 4, utm: 'salmos' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'pix', days: 5, utm: 'galinheiro' },
-    { product: '60 Projetos Galinheiro e Viveiro', amount: 2700, pay: 'cartao', days: 6, utm: 'galinheiro' }
-  ];
-  for (const o of demoOrders) {
-    await db.insert(schema.orders).values({
-      externalId: null,
-      status: 'aprovada',
-      product: o.product,
-      paymentType: o.pay,
-      amountCents: o.amount,
-      gatewayFeeCents: Math.round(o.amount * 0.0149),
-      partnerFeeCents: 0,
-      email: 'demo@exemplo.com',
-      date: day(o.days),
-      utmSource: 'facebook',
-      utmMedium: 'cpc',
-      utmCampaign: o.utm,
-      isDemo: true
-    });
-  }
-  for (const [platform, campaign, spend, impr, clicks, ic] of [
-    ['meta', 'galinheiro', 33310, 45200, 1180, 96],
-    ['meta', 'salmos', 8210, 12400, 340, 22],
-    ['tiktok', 'galinheiro', 5400, 9800, 210, 14],
-    ['kwai', 'galinheiro', 2100, 4300, 95, 6]
-  ] as const) {
-    await db.insert(schema.campaignMetrics).values({
-      platform,
-      level: 'campaign',
-      accountName: 'Conta Demo',
-      campaignName: campaign,
-      date: day(0),
-      status: 'ativo',
-      spendCents: spend,
-      budgetCents: spend + 5000,
-      impressions: impr,
-      clicks,
-      initiateCheckout: ic,
-      utmCampaign: campaign,
-      utmSource: platform === 'meta' ? 'facebook' : platform,
-      utmMedium: 'cpc',
-      isDemo: true
-    });
-  }
-  // Funil de demonstração — sempre decrescente
-  const funnel: Array<[string, number]> = [
-    ['PageView', 120],
-    ['ViewContent', 95],
-    ['AddToCart', 60],
-    ['InitiateCheckout', 40],
-    ['Purchase', 18]
-  ];
-  for (const [name, n] of funnel) {
-    for (let i = 0; i < n; i++) {
-      await db.insert(schema.pixelEvents).values({
-        eventName: name,
-        occurredAt: day(0),
-        status: 'ok',
-        detail: 'demonstração',
-        isDemo: true
-      });
-    }
-  }
-  await db.insert(schema.expenses).values({
-    name: 'Despesa demo — ferramenta',
-    amountCents: 4990,
-    date: day(1),
-    isDemo: true
-  });
-  // Conta demo já ligada na chavinha, para a demonstração aparecer no
-  // dashboard (regra: sem conta ligada, nada aparece). Apagada no clear-demo.
-  await db.insert(schema.adAccounts).values({
-    platform: 'meta',
-    name: 'Conta Demo',
-    accountId: 'act_demo',
-    status: 'conectada',
-    source: 'meta',
-    enabled: true,
-    metaStatus: 'Ativa'
-  });
-  return sendJson(res, 200, { ok: true, seeded: true });
-});
-
-route('POST', '/clear-demo', async (db, _req, res) => {
-  await db.delete(schema.orders).where(eq(schema.orders.isDemo, true));
-  await db.delete(schema.campaignMetrics).where(eq(schema.campaignMetrics.isDemo, true));
-  await db.delete(schema.pixelEvents).where(eq(schema.pixelEvents.isDemo, true));
-  await db.delete(schema.expenses).where(eq(schema.expenses.isDemo, true));
-  await db
-    .delete(schema.adAccounts)
-    .where(and(eq(schema.adAccounts.platform, 'meta'), eq(schema.adAccounts.accountId, 'act_demo')));
   return sendJson(res, 200, { ok: true });
 });
 

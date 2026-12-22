@@ -11,6 +11,7 @@ import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { mapWiapyPayload } from '../../server/lib/wiapy.js';
 import { maybeSendPurchase } from '../../server/routes.js';
+import { isTestOrder } from '../../server/lib/realData.js';
 
 export default async function handler(req: any, res: any): Promise<void> {
   if ((req.method || 'GET').toUpperCase() !== 'POST') {
@@ -63,6 +64,14 @@ export default async function handler(req: any, res: any): Promise<void> {
     }
 
     const o = mapped.order;
+    // Venda de teste não registra como venda real nem dispara Purchase
+    // (regra do Marcos, 22/12). O evento bruto já ficou no histórico acima.
+    if (isTestOrder(o)) {
+      res.status(200);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.json({ ok: true, received: mapped.eventLabel, order: null, test: true });
+      return;
+    }
     // Upsert por payment.id — a Wiapy pode reenviar o mesmo evento
     const [row] = await db
       .insert(schema.orders)

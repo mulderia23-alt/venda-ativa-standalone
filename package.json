@@ -2,7 +2,7 @@
   "name": "venda-ativa",
   "version": "1.0.0",
   "private": true,
-  "description": "Venda Ativa \u2014 rastreador pr\u00f3prio de vendas (Meta, TikTok, Kwai) com webhook da Wiapy. App standalone para deploy na Vercel.",
+  "description": "Venda Ativa — rastreador próprio de vendas (Meta, TikTok, Kwai) com webhook da Wiapy. App standalone para deploy na Vercel.",
   "type": "module",
   "scripts": {
     "dev": "tsx scripts/serve.ts",
@@ -20,7 +20,8 @@
     "test:conta": "tsx tests/test-conta.ts",
     "test:pixel": "tsx tests/test-pixel.ts",
     "test:hierarchy": "tsx tests/test-hierarchy.ts",
-    "test:hotmart": "tsx tests/test-hotmart.ts"
+    "test:hotmart": "tsx tests/test-hotmart.ts",
+    "test:real": "tsx tests/test-real-data.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",

@@ -429,3 +429,44 @@ th{height:48px;font-size:11px} td{height:52px}
   .span2,.span3,.span4{grid-column:span 1}
   .filters{grid-template-columns:minmax(0,1fr)}
 }
+
+/* ===== Varredura 22/12/2026 — lacunas de layout (padrão UTMify) ===== */
+.page-head{align-items:flex-start;justify-content:space-between}
+.page-head p{margin:4px 0 0;font-size:13px}
+.sync-msg{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin:0 0 14px;color:var(--muted);font-size:13px}
+.sync-msg span{flex:1}
+/* Funil alto não estica os cards vizinhos (caixas vazias do Resumo) */
+.dash-grid{align-items:start}
+.dash-card .stat{height:auto;min-height:104px}
+.funnel-empty{margin:0 0 4px;font-size:13px}
+/* Tabelas: cabeçalho/totais fixos, sombra de rolagem, nome legível */
+.table-wrap{box-shadow:inset -14px 0 14px -14px rgba(0,0,0,.55)}
+.table-wrap thead th{position:sticky;top:0;background:var(--surface);z-index:2}
+.table-wrap tfoot td{position:sticky;bottom:0;background:var(--surface);z-index:2;border-top:1px solid var(--border)}
+td .link-btn{color:var(--text);text-decoration:none;font-weight:600;text-align:left}
+td .link-btn:hover{color:#7aa5f8;text-decoration:underline}
+.cell-wrap{white-space:normal;word-break:break-word;min-width:220px;max-width:420px}
+/* Interruptor desativado: cinza de verdade, nunca parece ligado */
+.switch:disabled{background:#2a3350;border-color:#2a3350;opacity:.55}
+.switch:disabled .switch-knob{background:#94a3b8}
+.switch-on:disabled{background:#334155;border-color:#334155}
+/* Toast de informação, não de erro */
+.toast{background:var(--surface-2,#1d2740);border:1px solid var(--border);color:var(--text)}
+/* Foco visível em tudo que clica */
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+/* Ocultar valores cobre barras/anéis também */
+.hide-values .hbar,.hide-values .ring b,.hide-values .funnel-fill{filter:blur(5px)}
+/* Período personalizado não desalinha os filtros */
+.period-row{flex-wrap:wrap}
+.filters .period-field{min-width:190px}
+@media (max-width:768px){
+  .filters .period-field{grid-column:span 2}
+  .period-row select{flex:1 1 100%}
+  .period-row input[type=date]{flex:1 1 0}
+  .funnel-stage-label{font-size:17px}
+  .funnel-count{font-size:17px}
+  .hbar-row{grid-template-columns:76px minmax(0,1fr) 70px}
+  .stat-value{overflow-wrap:normal;white-space:nowrap}
+  .info-tip-bubble{left:auto;right:0}
+  .sync-msg{flex-wrap:wrap}
+}
