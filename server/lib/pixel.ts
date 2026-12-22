@@ -244,7 +244,7 @@ function onClick(e){
     var rawHref=el.getAttribute&&el.getAttribute('href')||'';
     if(rawHref.charAt(0)==='#')return;
     try{
-      var icKey='va_ic_'+publicId+'_'+location.pathname;
+      var icKey='va_ic_'+publicId+'_'+location.pathname+'_'+href.split('?')[0];
       if(sessionStorage.getItem(icKey))return;
       sessionStorage.setItem(icKey,'1');
     }catch(err){}

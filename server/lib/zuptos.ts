@@ -79,10 +79,14 @@ function flatten(root: unknown, depth = 0, out: Obj[] = []): Obj[] {
 }
 
 function pick(objs: Obj[], names: string[]): unknown {
-  const wanted = names.map(normKey);
-  for (const o of objs) {
-    for (const [k, v] of Object.entries(o)) {
-      if (wanted.includes(normKey(k)) && v !== null && v !== undefined && v !== '') return v;
+  // Prioridade é a ordem da lista, não a ordem das chaves no JSON:
+  // status vence type/event, order_id vence id genérico etc.
+  for (const name of names) {
+    const wanted = normKey(name);
+    for (const o of objs) {
+      for (const [k, v] of Object.entries(o)) {
+        if (normKey(k) === wanted && v !== null && v !== undefined && v !== '') return v;
+      }
     }
   }
   return undefined;
@@ -101,21 +105,24 @@ export function moneyToCents(value: unknown, keyHint = ''): number | null {
   if (typeof value === 'number') n = value;
   else {
     const s = String(value).replace(/[R$\s]/g, '');
-    n = Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s);
+    // "1.400" pt-BR é milhar (1400), não 1,40.
+    n = Number(/^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '') : s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s);
   }
   if (!Number.isFinite(n) || n < 0) return null;
   if (/cent/i.test(keyHint)) return Math.round(n);
-  if (Number.isInteger(n) && n >= 1000) return n;
+  if (Number.isInteger(n) && n >= 100) return n; // lowticket: 990/1400/2700 são centavos
   return Math.round(n * 100);
 }
 
 function pickMoney(objs: Obj[], names: string[]): number | null {
-  const wanted = names.map(normKey);
-  for (const o of objs) {
-    for (const [k, v] of Object.entries(o)) {
-      if (!wanted.includes(normKey(k))) continue;
-      const cents = moneyToCents(v, k);
-      if (cents !== null && cents > 0) return cents;
+  for (const name of names) {
+    const wanted = normKey(name);
+    for (const o of objs) {
+      for (const [k, v] of Object.entries(o)) {
+        if (normKey(k) !== wanted) continue;
+        const cents = moneyToCents(v, k);
+        if (cents !== null && cents > 0) return cents;
+      }
     }
   }
   return null;
@@ -240,7 +247,7 @@ export function mapZuptosPayload(payload: unknown): ZuptosMapResult {
     pickMoney(objs, ['net_cents', 'liquido_centavos']) ??
     pickMoney(objs, [
       'net_amount', 'valor_liquido', 'liquido', 'producer_amount',
-      'valor_produtor', 'commission', 'comissao', 'amount_net', 'receivable'
+      'valor_produtor', 'amount_net', 'receivable'
     ]);
 
   const items = parseItems(payload);

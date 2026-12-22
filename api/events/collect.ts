@@ -141,7 +141,8 @@ export default async function handler(req: any, res: any): Promise<void> {
     let detail = url ? `página de vendas · ${url}` : 'página de vendas';
     let status: 'ok' | 'erro' = 'ok';
     if (pixel && pixel.platform === 'meta' && pixel.pixelId) {
-      const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+      const envTokenOk = !process.env.META_CAPI_PIXEL_ID || process.env.META_CAPI_PIXEL_ID === pixel.pixelId;
+      const token = pixel.accessToken || (envTokenOk ? process.env.META_CAPI_TOKEN || '' : '');
       if (token) {
         const result = await sendPurchaseToMeta({
           eventName: event,

@@ -617,7 +617,7 @@ function WebhookForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
           platform === 'hotmart'
             ? 'Cole aqui o hottok da conta Hotmart (Ferramentas > Webhook > Autenticação). O endpoint valida o header X-HOTMART-HOTTOK enviado pela Hotmart contra este valor — não é header Authorization. Sem hottok, aceita sem validar.'
             : platform === 'zuptos'
-              ? 'A Zuptos não pede token: deixe em branco. Na Zuptos, cadastre em Integrações > Webhooks a URL de recebimento abaixo, selecione os produtos e os status Pagas, Reembolsadas e Chargeback.'
+              ? 'A Zuptos não pede token: deixe em branco. Na Zuptos, cadastre em Integrações > Webhooks a URL de recebimento abaixo, selecione os produtos e os status Pagas, Pendentes/Recusadas (se houver), Reembolsadas e Chargeback.'
               : "Se preenchido, o endpoint só aceita requisições com header Authorization igual a este valor. Use o MESMO valor cadastrado no campo 'Token para autenticação' da Wiapy."
         }
       >

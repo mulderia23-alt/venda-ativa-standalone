@@ -825,7 +825,8 @@ export async function maybeSendPurchase(db: DB, order: typeof schema.orders.$inf
             ? order.status === 'pendente' || order.status === 'aprovada'
             : order.status === 'aprovada';
       if (!qualifies) continue;
-      const token = pixel.accessToken || process.env.META_CAPI_TOKEN || '';
+      const envTokenOk = !process.env.META_CAPI_PIXEL_ID || process.env.META_CAPI_PIXEL_ID === pixel.pixelId;
+      const token = pixel.accessToken || (envTokenOk ? process.env.META_CAPI_TOKEN || '' : '');
       if (!pixel.pixelId || !token) {
         // Pixel nosso de tracking sem ID/token da Meta: a venda fica
         // registrada no funil/Pedidos; o envio à Meta aguarda o Marcos

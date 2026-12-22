@@ -10,7 +10,7 @@
 // visitante (xcod) quando a Zuptos não devolve utm_*, e em venda aprovada
 // dispara o Purchase (maybeSendPurchase casa o pixel "Encaderna na Hora").
 // Venda de teste nunca vira venda real nem Purchase (regra do Marcos).
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, like, sql } from 'drizzle-orm';
 import { getDb } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { mapZuptosPayload } from '../../server/lib/zuptos.js';
@@ -77,6 +77,19 @@ export default async function handler(req: any, res: any): Promise<void> {
       return;
     }
 
+    // Validação anti-injeção (webhook sem token): só entra venda dos
+    // checkouts/produtos/valores conhecidos do Encaderna na Hora.
+    const KNOWN_CHECKOUTS = ['19f8738b186d33b4', '9c0d7e866adc2f94'];
+    const KNOWN_PRODUCTS = ['encaderna na hora', 'precifique sem medo', 'encante na entrega', 'catalogo fofo que vende', 'kit de natal e datas'];
+    const normTxt = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const checkoutKnown = !o.checkoutId || KNOWN_CHECKOUTS.some((c) => o.checkoutId.includes(c));
+    const productKnown = KNOWN_PRODUCTS.some((n) => normTxt(o.product).includes(n));
+    const KNOWN_AMOUNTS = new Set([990, 1400, 2390, 2700, 3380, 3690, 4370, 4680, 5360, 5670, 6650]);
+    if (!checkoutKnown || !productKnown || !KNOWN_AMOUNTS.has(o.amountCents)) {
+      send(res, 200, { ok: true, received: mapped.eventLabel, order: null, ignored: 'produto/checkout/valor fora do Encaderna na Hora' });
+      return;
+    }
+
     // Atribuição: UTMs do payload vencem; sem elas, recupera do evento de
     // página do visitante (xcod = visitorId que o script repassa ao
     // checkout); sem visitante, sck (id do anúncio) atribui ao criativo.
@@ -112,6 +125,33 @@ export default async function handler(req: any, res: any): Promise<void> {
     // Itens discriminados que somam o total: pedido principal + um pedido
     // por bump (nome com prefixo do produto, para casar o pixel certo e o
     // bump aparecer em Pedidos). Sem itens somando o total, um pedido só.
+    const existingParts = await db
+      .select()
+      .from(schema.orders)
+      .where(like(schema.orders.externalId, `${o.externalId}%`));
+    const splitExisting = existingParts.filter(
+      (r) => r.externalId === o.externalId || String(r.externalId).startsWith(`${o.externalId}:item-`)
+    );
+    if (splitExisting.length > 1 && o.items.length <= 1) {
+      const savedParts = [];
+      for (const part of splitExisting) {
+        const [row] = await db
+          .update(schema.orders)
+          .set({
+            status: sql`case
+              when ${schema.orders.status} in ('reembolsada','chargeback') and ${o.status} = 'pendente' then ${schema.orders.status}
+              when ${schema.orders.status} = 'aprovada' and ${o.status} = 'pendente' then 'aprovada'
+              else ${o.status} end`,
+            updatedAt: new Date()
+          })
+          .where(eq(schema.orders.id, part.id))
+          .returning();
+        savedParts.push({ id: row.id, status: row.status, product: row.product, amountCents: row.amountCents });
+      }
+      send(res, 200, { ok: true, received: mapped.eventLabel, orders: savedParts, amountCents: o.amountCents });
+      return;
+    }
+
     const itemsSum = o.items.reduce((s, i) => s + i.amountCents, 0);
     const split = o.items.length > 1 && itemsSum === o.amountCents;
     const parts = split
@@ -194,8 +234,10 @@ export default async function handler(req: any, res: any): Promise<void> {
         })
         .returning();
       saved.push({ id: row.id, status: row.status, product: row.product, amountCents: row.amountCents });
-      if (row.status === 'aprovada' || row.status === 'pendente') {
-        await maybeSendPurchase(db, row);
+      // Um Purchase por compra, com o valor total (principal + bumps):
+      // bump não vira segunda conversão na Meta.
+      if (part.externalId === o.externalId && (row.status === 'aprovada' || row.status === 'pendente')) {
+        await maybeSendPurchase(db, { ...row, amountCents: o.amountCents, gatewayFeeCents });
       }
     }
 

@@ -144,7 +144,7 @@ check('mapper status desconhecido=event-only', desconhecido.kind === 'event-only
   check('atribuição recuperada pelo xcod', main?.utmCampaign === 'CampENC|222' && main?.utmContent === 'IMG1|333444555');
   check('taxa rateada do líquido', (main?.gatewayFeeCents ?? 0) + (bump?.gatewayFeeCents ?? 0) >= 288);
   const purchases = (await db.select().from(schema.pixelEvents)).filter((e: any) => e.eventName === 'Purchase');
-  check('Purchase registrado no funil (sem token CAPI, declarado)', purchases.length >= 1 && purchases.every((e: any) => e.utmContent === 'IMG1|333444555'));
+  check('Purchase único no funil (sem token CAPI, declarado)', purchases.length === 1 && purchases[0].utmContent === 'IMG1|333444555');
 
   // Dedup: reenvio não duplica
   await hook(venda);
@@ -158,6 +158,16 @@ check('mapper status desconhecido=event-only', desconhecido.kind === 'event-only
   await hook({ id: 'zuptos-tx-2', status: 'Reembolsadas', amount: 14, product: { name: 'Encaderna na Hora' }, customer: { email: 'a@b.com' } });
   const refund = (await db.select().from(schema.orders)).find((o: any) => o.externalId === 'zuptos:zuptos-tx-2');
   check('reembolso registrado', refund?.status === 'reembolsada' && refund?.amountCents === 1400);
+
+  // Reembolso sem itens sobre venda com split: reembolsa as duas partes,
+  // sem sobrescrever o principal com o total (nada de 36,90 + 9,90)
+  await hook({ id: 'zuptos-tx-1', status: 'Reembolsadas', total: 36.90, product: { name: 'Encaderna na Hora' } });
+  const refundedParts = (await db.select().from(schema.orders)).filter((o: any) => String(o.externalId).startsWith('zuptos:zuptos-tx-1'));
+  check('reembolso split sem dupla contagem', refundedParts.length === 2 && refundedParts.every((o: any) => o.status === 'reembolsada') && refundedParts.reduce((s: number, o: any) => s + o.amountCents, 0) === 3690);
+
+  // Injeção: produto/valor fora do Encaderna não vira pedido
+  const inj = await hook({ id: 'inj-1', status: 'Pagas', amount: 999.00, product: { name: 'Produto Qualquer' } });
+  check('injeção ignorada', !!inj.json.ignored && !(await db.select().from(schema.orders)).some((o: any) => o.externalId === 'zuptos:inj-1'));
 
   // Teste não vira venda
   const before = (await db.select().from(schema.orders)).length;
