@@ -287,16 +287,16 @@ check('coletor IC real entra 1x; visitorId novo no mesmo aparelho deduplica',
   check('Contas: soma IC = funil e soma vendas = aprovadas (sem UTM incluído)',
     icSum === acct.json?.funnelInitiateCheckout && salesSum === 3,
     `ic=${icSum}/${acct.json?.funnelInitiateCheckout} vendas=${salesSum} linhas=${rows.map((r: any) => r.accountName).join(',')}`);
-  check('Pedidos totais do servidor: bruto 7416, líquido 6776, pendentes 0',
-    ped.json?.totals?.grossCents === 7416 && ped.json?.totals?.netCents === 6776 && ped.json?.totals?.pendingCents === 0,
+  check('Pedidos totais do servidor: bruto 7416, líquido 7221 (sem imposto), pendentes 0',
+    ped.json?.totals?.grossCents === 7416 && ped.json?.totals?.netCents === 7221 && ped.json?.totals?.pendingCents === 0,
     JSON.stringify(ped.json?.totals));
-  // Reconciliação da tela (valores reais): bruto 7416 - taxas 640
-  // (pagamento 195 + imposto s/ vendas 445) - custo 0 = líquido 6776.
+  // Reconciliação da tela (valores reais, sem imposto): bruto 7416
+  // - taxas de pagamento 195 - custo 0 = líquido 7221.
   const sum = await call('GET', `/api/summary?from=${today}&to=${today}`, undefined, cookie);
-  check('Taxas fecham: pagamento 195 + imposto 445 = 640; bruto-taxas-custo=líquido',
-    sum.json?.methodFeesCents === 195 && sum.json?.salesTaxCents === 445 &&
-    sum.json?.feesCents === 640 && sum.json?.gatewayFeesCents === 684 &&
-    sum.json?.summary?.grossCents === 7416 && sum.json?.summary?.netCents === 6776 &&
+  check('Taxas fecham sem imposto: pagamento 195; bruto-taxas-custo=líquido 7221',
+    sum.json?.methodFeesCents === 195 && sum.json?.salesTaxCents === 0 &&
+    sum.json?.feesCents === 195 && sum.json?.gatewayFeesCents === 684 &&
+    sum.json?.summary?.grossCents === 7416 && sum.json?.summary?.netCents === 7221 &&
     sum.json.summary.grossCents - sum.json.feesCents - sum.json.productCostsCents === sum.json.summary.netCents,
     JSON.stringify({ fees: sum.json?.feesCents, metodo: sum.json?.methodFeesCents, imposto: sum.json?.salesTaxCents, gateway: sum.json?.gatewayFeesCents, bruto: sum.json?.summary?.grossCents, liquido: sum.json?.summary?.netCents }));
 }

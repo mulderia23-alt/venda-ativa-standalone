@@ -7,9 +7,6 @@ export default function Taxas() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.taxes>> | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [salesTax, setSalesTax] = useState('6');
-  const [adSpendTax, setAdSpendTax] = useState('0');
-  const [extraTax, setExtraTax] = useState('0');
   const [fees, setFees] = useState<Array<{ paymentType: string; pct: number }>>([]);
   const [costs, setCosts] = useState<Array<{ product: string; costCents: number }>>([]);
   const [newProduct, setNewProduct] = useState('');
@@ -22,9 +19,6 @@ export default function Taxas() {
       .taxes()
       .then((r) => {
         setData(r);
-        setSalesTax(String(r.tax.salesTaxPct));
-        setAdSpendTax(String(r.tax.adSpendTaxPct));
-        setExtraTax(String(r.tax.extraTaxPct));
         setFees(r.paymentFees);
         setCosts(r.productCosts);
         setError('');
@@ -37,11 +31,7 @@ export default function Taxas() {
   const save = async () => {
     try {
       await api.saveTaxes({
-        tax: {
-          salesTaxPct: Number(salesTax.replace(',', '.')) || 0,
-          adSpendTaxPct: Number(adSpendTax.replace(',', '.')) || 0,
-          extraTaxPct: Number(extraTax.replace(',', '.')) || 0
-        },
+        tax: { salesTaxPct: 0, adSpendTaxPct: 0, extraTaxPct: 0 },
         paymentFees: fees,
         productCosts: costs
       });
@@ -61,24 +51,10 @@ export default function Taxas() {
     <div>
       <Card
         title="Taxas e custos"
-        subtitle="Impostos e taxas entram no cálculo do faturamento líquido: Líq = Bruto − Taxas − Impostos − Custo do produto."
+        subtitle="Só taxas reais de pagamento e custo de produto entram no líquido: Líq = Bruto − Taxas (pagamento) − Custo do produto. Lucro = Líquido − gasto em anúncios."
         actions={<Btn variant="primary" onClick={save}>Salvar tudo</Btn>}
       >
         {saved && <p className="muted">{saved}</p>}
-        <div className="form-grid">
-          <label className="field">
-            <span className="field-label">Imposto sobre vendas (%)</span>
-            <input inputMode="decimal" value={salesTax} onChange={(e) => setSalesTax(e.target.value)} />
-          </label>
-          <label className="field">
-            <span className="field-label">Imposto sobre gasto com anúncios (%)</span>
-            <input inputMode="decimal" value={adSpendTax} onChange={(e) => setAdSpendTax(e.target.value)} />
-          </label>
-          <label className="field">
-            <span className="field-label">Taxa extra (%)</span>
-            <input inputMode="decimal" value={extraTax} onChange={(e) => setExtraTax(e.target.value)} />
-          </label>
-        </div>
 
         <h4>Taxa por forma de pagamento (% sobre o faturamento)</h4>
         <div className="form-grid">

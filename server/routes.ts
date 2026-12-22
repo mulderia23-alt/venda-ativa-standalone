@@ -66,11 +66,9 @@ async function taxMaps(db: DB) {
   return {
     feeMap: new Map(fees.map((f) => [f.paymentType, f.pct])),
     costMap: new Map(costs.map((c) => [c.product, c.costCents])),
-    tax: {
-      salesTaxPct: tax?.salesTaxPct ?? 6,
-      adSpendTaxPct: tax?.adSpendTaxPct ?? 0,
-      extraTaxPct: tax?.extraTaxPct ?? 0
-    }
+    // Sem imposto no painel (ordem do Marcos 22/12, conta em dólar):
+    // ignora qualquer percentual gravado no banco (produção tinha 6%).
+    tax: { salesTaxPct: 0, adSpendTaxPct: 0, extraTaxPct: 0 }
   };
 }
 
@@ -456,18 +454,15 @@ route('GET', '/summary', async (db, req, res) => {
   const pendingEnriched = enriched.filter((o) => o.status === 'pendente');
   const pendingCents = pendingEnriched.reduce((s, o) => s + o.grossCents, 0);
   const approvedEnriched = enriched.filter((o) => o.status === 'aprovada');
-  // Taxas exibidas = forma de pagamento + imposto sobre vendas das
-  // aprovadas, com quebra explícita. A taxa do gateway já saiu do Fat
-  // Bruto (grossCents = venda − gateway − coprodutor) e vai à parte
-  // (gatewayFeesCents, só para conferência). Sem o imposto no card, a
-  // tela não reconciliava: 22/12 bruto R$ 74,16 − taxas R$ 1,95 ≠
-  // líquido R$ 67,76; faltavam R$ 4,45 de imposto (6%) invisível.
-  // Agora: Bruto − Taxas − Custo = Líquido, centavo a centavo.
+  // Taxas exibidas = só taxa da forma de pagamento das aprovadas.
+  // Sem imposto no painel (ordem do Marcos 22/12, conta em dólar).
+  // A taxa do gateway já saiu do Fat Bruto e vai à parte
+  // (gatewayFeesCents, só para conferência).
+  // Bruto − Taxas − Custo = Líquido, centavo a centavo.
   const methodFeesCents = approvedEnriched.reduce((s, o) => s + o.methodFeeCents, 0);
-  const salesTaxCents = approvedEnriched.reduce((s, o) => s + o.taxCents, 0);
+  const salesTaxCents = 0;
   const gatewayFeesCents = approvedEnriched.reduce((s, o) => s + o.gatewayFeeCents, 0);
-  const feesCents = methodFeesCents + salesTaxCents;
-  // Imposto Meta Ads: sem fonte na Meta para isso — R$ 0, nunca inventado.
+  const feesCents = methodFeesCents;
   const metaAdsTaxCents = 0;
   const totalOrders = orderRows.length;
   const refundPct = totalOrders > 0 ? (summary.salesRefunded / totalOrders) * 100 : null;
@@ -2565,17 +2560,17 @@ route('POST', '/taxes', async (db, req, res) => {
     const [row] = await db.select().from(schema.taxSettings).limit(1);
     if (!row) {
       await db.insert(schema.taxSettings).values({
-        salesTaxPct: Number(b.tax.salesTaxPct ?? 0),
-        adSpendTaxPct: Number(b.tax.adSpendTaxPct ?? 0),
-        extraTaxPct: Number(b.tax.extraTaxPct ?? 0)
+        salesTaxPct: 0, // sem imposto no painel
+        adSpendTaxPct: 0,
+        extraTaxPct: 0
       });
     } else {
       await db
         .update(schema.taxSettings)
         .set({
-          salesTaxPct: Number(b.tax.salesTaxPct ?? row.salesTaxPct),
-          adSpendTaxPct: Number(b.tax.adSpendTaxPct ?? row.adSpendTaxPct),
-          extraTaxPct: Number(b.tax.extraTaxPct ?? row.extraTaxPct)
+          salesTaxPct: 0, // sem imposto no painel
+          adSpendTaxPct: 0,
+          extraTaxPct: 0
         })
         .where(eq(schema.taxSettings.id, row.id));
     }

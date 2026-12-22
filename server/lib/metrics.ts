@@ -10,7 +10,7 @@ export interface OrderLike {
 }
 
 export interface TaxConfig {
-  salesTaxPct: number; // imposto sobre vendas (% sobre o bruto)
+  salesTaxPct: number; // legado: sempre 0 (Marcos: sem imposto no painel, conta em dólar)
   adSpendTaxPct: number;
   extraTaxPct: number;
 }
@@ -18,7 +18,7 @@ export interface TaxConfig {
 export interface EnrichedOrder extends OrderLike {
   grossCents: number; // Fat Bruto
   methodFeeCents: number; // taxa da forma de pagamento
-  taxCents: number; // impostos
+  taxCents: number; // legado: sempre 0, sem imposto no painel
   productCostCents: number; // custo do produto
   netCents: number; // Fat Líq
 }
@@ -34,9 +34,9 @@ export function enrichOrder(
 ): EnrichedOrder {
   const grossCents = o.amountCents - o.gatewayFeeCents - o.partnerFeeCents;
   const methodFeeCents = Math.round((grossCents * (fees.get(o.paymentType) ?? 0)) / 100);
-  const taxCents = Math.round((grossCents * tax.salesTaxPct) / 100);
+  const taxCents = 0; // sem imposto (ordem do Marcos 22/12): taxas = só forma de pagamento
   const productCostCents = costs.get(o.product) ?? 0;
-  // Fat Líq = Fat Bruto − Taxas − Impostos − Custo de Produto
+  // Fat Líq = Fat Bruto − Taxas (pagamento) − Custo de Produto
   const netCents = grossCents - methodFeeCents - taxCents - productCostCents;
   return { ...o, grossCents, methodFeeCents, taxCents, productCostCents, netCents };
 }

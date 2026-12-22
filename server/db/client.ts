@@ -262,7 +262,7 @@ export async function seedIfEmpty(db: DB): Promise<void> {
   }
   const [tax] = await db.select().from(schema.taxSettings).limit(1);
   if (!tax) {
-    await db.insert(schema.taxSettings).values({ salesTaxPct: 6, adSpendTaxPct: 0, extraTaxPct: 0 });
+    await db.insert(schema.taxSettings).values({ salesTaxPct: 0, adSpendTaxPct: 0, extraTaxPct: 0 });
   }
   const fees = await db.select().from(schema.paymentFees);
   if (fees.length === 0) {

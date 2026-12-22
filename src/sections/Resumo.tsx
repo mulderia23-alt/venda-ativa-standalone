@@ -9,20 +9,20 @@ const DEFAULT_LAYOUT: LayoutItem[] = [
   { id: 'lucro', span: 1 }, { id: 'pendentes', span: 1 }, { id: 'roi', span: 1 }, { id: 'custos', span: 1 },
   { id: 'reembolsadas', span: 1 }, { id: 'chargeback', span: 1 }, { id: 'despesas', span: 1 }, { id: 'fatbruto', span: 1 },
   { id: 'funil', span: 2 }, { id: 'reembolso', span: 1 }, { id: 'taxas', span: 1 },
-  { id: 'imposto', span: 1 }, { id: 'aprovacao', span: 1 }, { id: 'vendas', span: 1 }, { id: 'cpa', span: 1 },
+  { id: 'aprovacao', span: 1 }, { id: 'vendas', span: 1 }, { id: 'cpa', span: 1 },
   { id: 'horario', span: 2 }, { id: 'pagamento', span: 1 }, { id: 'produtos', span: 1 },
   { id: 'fonte', span: 2 }, { id: 'lucrodia', span: 2 }
 ];
 const GROUPS: Array<[string, Array<[string, string]>]> = [
   ['Geral', [['fatliq','Faturamento Líquido'],['fatbruto','Faturamento Bruto'],['lucro','Lucro'],['gastos','Gastos com anúncios'],['despesas','Despesas adicionais'],['custos','Custos de Produto']]],
   ['Vendas', [['vendas','Vendas aprovadas'],['pendentes','Vendas Pendentes'],['reembolsadas','Vendas Reembolsadas'],['chargeback','Chargeback'],['reembolso','Reembolso %'],['produtos','Produtos Vendidos'],['pagamento','Vendas por Pagamento'],['fonte','Vendas por Plataforma/Fonte']]],
-  ['Meta Ads', [['roas','ROAS'],['roi','ROI'],['cpa','CPA'],['funil','Funil de Conversão (Meta Ads)'],['imposto','Imposto Meta Ads']]],
+  ['Meta Ads', [['roas','ROAS'],['roi','ROI'],['cpa','CPA'],['funil','Funil de Conversão (Meta Ads)']]],
   ['Google Ads', []], ['Kwai Ads', []], ['TikTok Ads', []], ['Taboola', []],
   ['Gráficos', [['horario','Vendas por Horário'],['lucrodia','Lucro por Dia']]],
   ['Taxas de Aprovação', [['aprovacao','Taxa de Aprovação'],['taxas','Taxas']]]
 ];
 const loadLayout = (): LayoutItem[] => {
-  try { const raw = localStorage.getItem('va-layout'); if (raw) return JSON.parse(raw); } catch { /* padrão */ }
+  try { const raw = localStorage.getItem('va-layout'); if (raw) return (JSON.parse(raw) as LayoutItem[]).filter((i) => i.id !== 'imposto'); } catch { /* padrão */ }
   return DEFAULT_LAYOUT;
 };
 
@@ -134,7 +134,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
         <div className="hbar-row" key={r.name}><span>{r.name}</span><span className="hbar"><i style={{width:`${(r.sales/max)*100}%`}}/></span><span>{fmtInt(r.sales)} · {fmtBRL(r.grossCents)}</span></div>);})}</div>;
     const maxProfit = Math.max(...(report?.rows.map(r=>Math.abs(r.profitCents)) ?? [1]),1);
     return {
-      fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas (pagamento + imposto s/ vendas) − Custo do produto." />,
+      fatliq: <Stat label="Faturamento Líquido" value={fmtBRL(s.netCents)} tip="Líquido = Bruto − Taxas (forma de pagamento) − Custo do produto." />,
       fatbruto: <Stat label="Faturamento Bruto" value={fmtBRL(s.grossCents)} tip="Vendas aprovadas menos taxa do gateway." />,
       gastos: <Stat label="Gastos com anúncios" value={fmtBRL(s.spendCents)} tip="Gasto real sincronizado das contas no período/filtros." />,
       roas: <Stat label="ROAS" value={fmtRatio(s.roas)} tone={s.roas==null?undefined:s.roas<1?'bad':'good'} tip="ROAS = Faturamento Bruto / Gastos." />,
@@ -146,8 +146,7 @@ export default function Resumo({ from, to, refreshKey, editSignal, onPeriod, onR
       chargeback: <Stat label="Chargeback" value={fmtBRL(data.chargebackCents)} sub={`${fmtInt(s.salesChargeback)} ${s.salesChargeback === 1 ? 'pedido' : 'pedidos'} · ${fmtPct(data.chargebackPct)}`} />,
       despesas: <Stat label="Despesas adicionais" value={fmtBRL(s.expensesCents)} />,
       reembolso: <Stat label="Reembolso" value={fmtPct(data.refundPct)} />,
-      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} sub={`pagamento ${fmtBRL(data.methodFeesCents)} · imposto s/ vendas ${fmtBRL(data.salesTaxCents)}`} tip={`Bruto − Taxas − Custo = Líquido. A taxa do gateway (${fmtBRL(data.gatewayFeesCents)}) já está descontada do Faturamento Bruto.`} />,
-      imposto: <Stat label="Imposto Meta Ads" value={fmtBRL(data.metaAdsTaxCents)} tip="A Meta não informa imposto por anúncio — R$ 0,00, nunca inventado." />,
+      taxas: <Stat label="Taxas" value={fmtBRL(data.feesCents)} sub={`forma de pagamento ${fmtBRL(data.methodFeesCents)}`} tip={`Bruto − Taxas − Custo = Líquido. A taxa do gateway (${fmtBRL(data.gatewayFeesCents)}) já está descontada do Faturamento Bruto.`} />,
       vendas: <Stat label="Vendas aprovadas" value={fmtInt(s.salesApproved)} sub={`${fmtInt(s.salesTotal)} no total`} />,
       cpa: <Stat label="CPA" value={fmtBRL(s.cpaCents)} tip="CPA = Gastos / Vendas aprovadas." />,
       funil: <FunnelCard stages={[

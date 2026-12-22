@@ -269,7 +269,7 @@ export const rules = pgTable('rules', {
 // ------------------------------------------------------------------- taxas
 export const taxSettings = pgTable('tax_settings', {
   id: serial('id').primaryKey(),
-  salesTaxPct: real('sales_tax_pct').notNull().default(6), // imposto sobre vendas (%)
+  salesTaxPct: real('sales_tax_pct').notNull().default(0), // legado zerado: sem imposto no painel
   adSpendTaxPct: real('ad_spend_tax_pct').notNull().default(0),
   extraTaxPct: real('extra_tax_pct').notNull().default(0)
 });

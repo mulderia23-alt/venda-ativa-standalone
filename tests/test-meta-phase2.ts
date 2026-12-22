@@ -164,7 +164,7 @@ check(
 );
 check(
   'galinheiro: ROAS 7980/17000, lucro = líquido − gasto',
-  !!gal && Math.abs((gal.roas ?? 0) - 7980 / 17000) < 0.001 && gal.profitCents === 6480 - 17000,
+  !!gal && Math.abs((gal.roas ?? 0) - 7980 / 17000) < 0.001 && gal.profitCents === 6960 - 17000,
   `roas=${gal?.roas} profit=${gal?.profitCents}`
 );
 check(
@@ -206,15 +206,15 @@ check(
 );
 check('vendas pendentes: 1 pedido × R$ 26,60 = 2660', sum.json?.pendingCents === 2660, `pending=${sum.json?.pendingCents}`);
 check(
-  'taxas: método 240 + imposto s/ vendas 960 = 1200; bruto − taxas − custo = líquido',
+  'taxas sem imposto: método 240; bruto − taxas − custo = líquido',
   sum.json?.methodFeesCents === 240 &&
-    sum.json?.salesTaxCents === 960 &&
-    sum.json?.feesCents === 1200 &&
+    sum.json?.salesTaxCents === 0 &&
+    sum.json?.feesCents === 240 &&
     sum.json?.summary?.grossCents - sum.json?.feesCents - sum.json?.productCostsCents ===
       sum.json?.summary?.netCents,
   `fees=${sum.json?.feesCents} metodo=${sum.json?.methodFeesCents} imposto=${sum.json?.salesTaxCents} bruto=${sum.json?.summary?.grossCents} liquido=${sum.json?.summary?.netCents}`
 );
-check('imposto Meta Ads: 0 (nunca inventado)', sum.json?.metaAdsTaxCents === 0);
+check('sem imposto no painel: salesTax/metaAdsTax zerados', sum.json?.metaAdsTaxCents === 0 && sum.json?.salesTaxCents === 0);
 const byHour = sum.json?.salesByHour ?? [];
 check(
   'vendas por hora: 10h=3, 14h=2, 22h=1, total 6 aprovadas',
