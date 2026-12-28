@@ -82,12 +82,17 @@ async function initDb(): Promise<DB> {
     return dbInstance;
   }
 
-  const url = process.env.DATABASE_URL;
-  if (!url) {
+  const rawUrl = process.env.DATABASE_URL;
+  if (!rawUrl) {
     throw new Error(
-      'DATABASE_URL não configurada. Crie o banco Neon gratuito e cadastre a variável (veja README.md).'
+      'DATABASE_URL não configurada. Crie o banco Postgres gratuito e cadastre a variável (veja README.md).'
     );
   }
+  // Remove sslmode da URL: o pool abaixo já define SSL explicitamente e o
+  // pg-connection-string novo trata sslmode=require como verify-full, o que
+  // derruba a conexão em bancos com certificado fora da cadeia pública
+  // (ex.: Prisma Postgres). Sem o parâmetro, vale o ssl do Pool.
+  const url = rawUrl.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '');
   // Pool enxuto para serverless + Neon free: poucas conexões por instância,
   // timeout de conexão folgado para o compute acordar do scale-to-zero,
   // idle curto para soltar conexão (e deixar o compute dormir, poupando a
