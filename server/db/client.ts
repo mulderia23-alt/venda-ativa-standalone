@@ -11,21 +11,72 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as schema from './schema.js';
-import { eq } from 'drizzle-orm';
+import { eq, or, sql } from 'drizzle-orm';
 import { hashPassword, adminEmail, dashboardPassword } from '../lib/auth.js';
 import { isTestEvent, isTestOrder } from '../lib/realData.js';
 
 export type DB = NodePgDatabase<typeof schema>;
 
 let dbInstance: DB | null = null;
+let dbInitPromise: Promise<DB> | null = null;
 let migrated = false;
+
+// Causa real de um erro de banco, sem vazar credencial: o Drizzle embrulha
+// tudo em "Failed query: ..." e esconde o erro do Postgres em `cause`
+// (ex.: SQLSTATE 53000 = cota do Neon free estourada, compute suspenso).
+// Sem isto, login/webhook/cron só mostravam a query e ninguém sabia o motivo.
+export function dbErrorDetail(e: unknown): string {
+  const err = e as Error & { cause?: unknown; code?: string };
+  const cause = err?.cause as (Error & { code?: string }) | undefined;
+  const parts: string[] = [];
+  if (cause?.code) parts.push(`[${cause.code}]`);
+  else if (err?.code) parts.push(`[${err.code}]`);
+  const causeMsg = cause?.message?.trim();
+  if (causeMsg) parts.push(causeMsg);
+  else if (err?.message) parts.push(err.message.split('\n')[0]);
+  return parts.join(' ').replace(/postgres(ql)?:\/\/[^\s'"]+/gi, 'postgres://***') || 'erro de banco desconhecido';
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Retry curto com backoff para falha transitória (compute do Neon acordando
+// do scale-to-zero, conexão derrubada). Erro de cota/credencial não melhora
+// com retry — mas 2 tentativas extras custam pouco e cobrem o cold start.
+async function withRetry<T>(label: string, fn: () => Promise<T>, tries = 3): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      console.error(`[venda-ativa] ${label} tentativa ${i + 1}/${tries} falhou:`, dbErrorDetail(e));
+      if (i < tries - 1) await sleep(600 * 2 ** i);
+    }
+  }
+  throw last;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(__dirname, '../../drizzle');
 
 export async function getDb(): Promise<DB> {
   if (dbInstance) return dbInstance;
+  // Requisições simultâneas no cold start compartilham a mesma inicialização
+  // (antes cada uma abria pool próprio e disputava conexão/migração).
+  if (!dbInitPromise) {
+    dbInitPromise = initDb().catch((e) => {
+      // Falha de inicialização NÃO envenena a instância: a próxima requisição
+      // tenta de novo (antes dbInstance ficava setado mesmo com o banco fora,
+      // e seed/migração nunca rodavam de novo naquela instância).
+      dbInitPromise = null;
+      migrated = false;
+      throw new Error(`Banco indisponível: ${dbErrorDetail(e)}`);
+    });
+  }
+  return dbInitPromise;
+}
 
+async function initDb(): Promise<DB> {
   if (process.env.USE_PG_MEM === '1') {
     dbInstance = await initPgMem();
     return dbInstance;
@@ -37,11 +88,27 @@ export async function getDb(): Promise<DB> {
       'DATABASE_URL não configurada. Crie o banco Neon gratuito e cadastre a variável (veja README.md).'
     );
   }
-  const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false } });
+  // Pool enxuto para serverless + Neon free: poucas conexões por instância,
+  // timeout de conexão folgado para o compute acordar do scale-to-zero,
+  // idle curto para soltar conexão (e deixar o compute dormir, poupando a
+  // cota mensal de CU-hours) e handler de erro para cliente ocioso derrubado
+  // não matar o processo.
+  const pool = new Pool({
+    connectionString: url,
+    ssl: { rejectUnauthorized: false },
+    max: 3,
+    connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 10000,
+    keepAlive: true,
+    query_timeout: 20000
+  });
+  pool.on('error', (e) => console.error('[venda-ativa] erro em conexão ociosa do pool:', dbErrorDetail(e)));
   const db = drizzle(pool, { schema });
-  dbInstance = db;
 
   if (!migrated) {
+    // Ping com retry antes de tudo: se o banco está fora (cota/suspensão),
+    // falha rápido com a causa real em vez de meia dúzia de queries mortas.
+    await withRetry('ping do banco', () => pool.query('select 1'));
     migrated = true;
     try {
       // Antes da migração: mescla duplicatas de campaign_metrics (mesma
@@ -50,20 +117,21 @@ export async function getDb(): Promise<DB> {
       // tabela ainda não existe — o erro é esperado e ignorado.
       await dedupeCampaignMetrics(db);
     } catch (e) {
-      console.error('[venda-ativa] dedupe ignorado:', (e as Error).message);
+      console.error('[venda-ativa] dedupe ignorado:', dbErrorDetail(e));
     }
     try {
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
     } catch (e) {
       // Se a pasta de migrações não existir (ex.: deploy manual), segue — o erro
       // real aparecerá nas queries e o README orienta rodar `npm run db:migrate`.
-      console.error('[venda-ativa] migrate falhou:', (e as Error).message);
+      console.error('[venda-ativa] migrate falhou:', dbErrorDetail(e));
     }
-    await seedIfEmpty(db);
+    await withRetry('seed inicial', () => seedIfEmpty(db));
     await cleanupTestData(db).catch((e) =>
-      console.error('[venda-ativa] limpeza de testes falhou:', (e as Error).message)
+      console.error('[venda-ativa] limpeza de testes falhou:', dbErrorDetail(e))
     );
   }
+  dbInstance = db;
   return db;
 }
 
@@ -191,13 +259,45 @@ export async function cleanupTestData(db: DB): Promise<{
   expenses: number;
   adAccounts: number;
 }> {
-  const allOrders = await db.select().from(schema.orders);
-  const testOrders = allOrders.filter((o) => isTestOrder(o));
+  // Só as linhas candidatas (marcadores explícitos), nunca a tabela inteira:
+  // varrer orders/pixel_events a cada cold start queimava a cota mensal do
+  // Neon free (compute + transferência) e ajudou a derrubar o painel em
+  // 27/12. O filtro fino continua sendo isTestOrder/isTestEvent em memória.
+  const candidateOrders = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      or(
+        eq(schema.orders.isDemo, true),
+        sql`lower(${schema.orders.email}) like '%@exemplo.com'`,
+        sql`lower(${schema.orders.email}) like '%@teste.venda-ativa'`,
+        sql`lower(${schema.orders.email}) in ('teste+wiapy@venda-ativa.com', 'teste@teste.venda-ativa')`,
+        sql`${schema.orders.externalId} like 'TESTE-%'`,
+        sql`${schema.orders.externalId} in ('8f7eaf7c-5d31-4d63-91c0-efb3e4f9d1a2', '7c2e9a14-9b8f-4e6d-a1c2-3d4e5f6a7b8c', 'TESTE-INTEGRACAO-PT')`,
+        sql`lower(${schema.orders.product}) = 'produto de teste wiapy'`,
+        sql`lower(${schema.orders.customerName}) in ('cliente demonstração', 'cliente demonstracao')`,
+        sql`lower(${schema.orders.utmSource}) in ('teste', 'test', 'demo', 'demonstracao', 'demonstração')`
+      )
+    );
+  const testOrders = candidateOrders.filter((o) => isTestOrder(o));
   const testExternalIds = new Set(
     testOrders.map((o) => String(o.externalId ?? '').trim()).filter(Boolean)
   );
-  const allEvents = await db.select().from(schema.pixelEvents);
-  const testEvents = allEvents.filter(
+  const candidateEvents = await db
+    .select()
+    .from(schema.pixelEvents)
+    .where(
+      or(
+        eq(schema.pixelEvents.isDemo, true),
+        sql`lower(${schema.pixelEvents.utmSource}) in ('teste', 'test', 'demo', 'demonstracao', 'demonstração')`,
+        sql`${schema.pixelEvents.url} ~* '[?&]utm_source=(teste|test|demo)(&|#|$)'`,
+        sql`lower(${schema.pixelEvents.detail}) in ('demonstração', 'demonstracao')`,
+        sql`lower(${schema.pixelEvents.detail}) like '%evento de demonstração%'`,
+        sql`${schema.pixelEvents.externalId} like 'TESTE-%'`,
+        sql`${schema.pixelEvents.externalId} in ('8f7eaf7c-5d31-4d63-91c0-efb3e4f9d1a2', '7c2e9a14-9b8f-4e6d-a1c2-3d4e5f6a7b8c', 'TESTE-INTEGRACAO-PT')`
+      )
+    );
+  const testEvents = candidateEvents.filter(
     (e) =>
       isTestEvent(e) ||
       (e.eventName === 'Purchase' &&

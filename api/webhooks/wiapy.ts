@@ -7,7 +7,7 @@
 // Responde 200 rápido; grava o pedido (deduplicado por payment.id), registra o
 // evento bruto e, em venda aprovada, envia o Purchase à Meta Conversions API.
 import { and, eq, sql } from 'drizzle-orm';
-import { getDb } from '../../server/db/client.js';
+import { getDb, dbErrorDetail } from '../../server/db/client.js';
 import * as schema from '../../server/db/schema.js';
 import { mapWiapyPayload } from '../../server/lib/wiapy.js';
 import { maybeSendPurchase } from '../../server/routes.js';
@@ -150,6 +150,6 @@ export default async function handler(req: any, res: any): Promise<void> {
     }
     res.status(200);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.json({ ok: false, error: (e as Error).message || 'Erro interno.' });
+    res.json({ ok: false, error: dbErrorDetail(e) || 'Erro interno.' });
   }
 }

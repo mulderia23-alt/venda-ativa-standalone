@@ -2,7 +2,7 @@
 // Todas as rotas exigem login, exceto /auth/login, /auth/logout e /health.
 // O webhook da Wiapy é uma função separada (api/webhooks/wiapy.ts) e é público.
 import { and, asc, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
-import { getDb, seedIfEmpty, type DB } from './db/client.js';
+import { getDb, seedIfEmpty, dbErrorDetail, type DB } from './db/client.js';
 import { dedupeEvents, isRealEvent, isRealOrder, isTestOrder } from './lib/realData.js';
 import * as schema from './db/schema.js';
 import { enrichOrder, summarize, campaignMetrics as calcCampaignMetrics, metaFunnel, hourDistribution } from './lib/metrics.js';
@@ -2914,6 +2914,23 @@ route('POST', '/dashboards/:id/move', async (db, req, res, params) => {
 export async function handleDashboardApi(req: ReqLike, res: ResLike): Promise<void> {
   const path = apiPath(req.url);
   const method = (req.method || 'GET').toUpperCase();
+  // Health não toca no banco por padrão: monitor/healthcheck frequente
+  // acordando o compute do Neon free queima a cota mensal e derruba o
+  // painel (foi o que aconteceu em 27/12). /api/health?db=1 confere o
+  // banco de verdade e devolve a causa real se estiver fora.
+  if (path === '/health' && method === 'GET') {
+    const checkDb = queryParams(req.url).get('db') === '1';
+    if (!checkDb) {
+      return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'db-hardening-v2', time: new Date().toISOString() });
+    }
+    try {
+      const db = await getDb();
+      await db.execute(sql`select 1`);
+      return sendJson(res, 200, { ok: true, service: 'venda-ativa', version: 'db-hardening-v2', db: 'ok', time: new Date().toISOString() });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, service: 'venda-ativa', version: 'db-hardening-v2', db: 'erro', error: dbErrorDetail(e), time: new Date().toISOString() });
+    }
+  }
   try {
     const db = await getDb();
     if (!PUBLIC_PATHS.has(path) && !isAuthenticated(req)) {
@@ -2930,6 +2947,6 @@ export async function handleDashboardApi(req: ReqLike, res: ResLike): Promise<vo
     return sendError(res, 404, `Rota não encontrada: ${method} ${path}`);
   } catch (e) {
     console.error('[venda-ativa] erro na API:', e);
-    return sendError(res, 500, (e as Error).message || 'Erro interno.');
+    return sendError(res, 500, dbErrorDetail(e) || 'Erro interno.');
   }
 }
